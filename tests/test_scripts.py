@@ -219,6 +219,14 @@ class TestQq(Sandbox):
         self.assertEqual(self.requests()[-1]["model"], loading)
 
 
+    def test_waits_for_a_load_even_when_its_own_default_is_not_downloaded(self):
+        loading = self.model(f"{QWEN4}-8bit")
+        self.serve(loading, STUB_LOAD_DELAY="3")
+        r = self.run_script("qq", "hi")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.requests()[-1]["model"], loading)
+
+
 class TestLocalAgent(Sandbox):
     def test_each_launcher_passes_its_own_quant(self):
         executable(self.tmp / "stubs" / "qwen", '#!/bin/sh\necho "agent $@"\n')
@@ -266,6 +274,29 @@ class TestProcessSafety(Sandbox):
             for _ in range(100):
                 os.kill(self.launches()[0]["pid"], 0)
                 time.sleep(0.1)
+
+
+    def test_another_program_on_ipv6_loopback_does_not_block_us(self):
+        self.model(f"{QWEN4}-4bit")
+        self.run_script("qwen-serve", "start", "4")
+        other = subprocess.Popen([sys.executable, "-c", (
+            "import socket,time; s=socket.socket(socket.AF_INET6); "
+            f"s.bind(('::1',{self.port})); s.listen(); print('up',flush=True); time.sleep(60)")],
+            stdout=subprocess.PIPE, text=True)
+        self.children.append(other)
+        self.assertEqual(other.stdout.readline().strip(), "up")
+        self.assertIn(f"{QWEN4}-4bit", self.run_script("qwen-serve", "status").stdout)
+        r = self.run_script("qwen-serve", "start", "4")
+        self.assertIn("already serving", r.stdout, r.stderr)
+        other.stdout.close()
+
+    def test_a_server_that_stopped_answering_is_not_called_loading(self):
+        self.serve(self.model(f"{QWEN4}-4bit"))
+        os.kill(self.children[-1].pid, signal.SIGSTOP)
+        r = self.run_script("qwen-serve", "start", "4")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("qwen-serve stop", r.stderr)
+        self.assertIsNone(self.children[-1].poll(), "it may only be busy; do not kill it unasked")
 
 
 class TestServe(Sandbox):
@@ -359,6 +390,15 @@ class TestServe(Sandbox):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("model not found", r.stderr)
         self.assertIsNotNone(self.health(), "the 4-bit server was stopped")
+
+    def test_the_load_timeout_is_wall_clock_time(self):
+        self.model(f"{QWEN4}-4bit")
+        began = time.monotonic()
+        r = self.run_script("qwen-serve", "start", "4", env={
+            "STUB_LOAD_DELAY": "90", "STUB_HEALTH_DELAY": "2", "QWEN_LOAD_TIMEOUT": "4"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("timed out", r.stderr)
+        self.assertLess(time.monotonic() - began, 16)
 
     def test_a_failed_load_is_reported(self):
         self.model(f"{QWEN4}-4bit")
@@ -585,6 +625,17 @@ class TestSparkBench(Sandbox):
         _, calls = self.bench("cmd_speed", [], prompt_tokens=[64], runs=3, max_attempts=12,
                               backoff=0, tg=100)
         self.assertEqual(len(calls), 3)
+
+    def test_speed_keeps_going_when_metrics_only_drop_out_now_and_then(self):
+        def quiet(n):
+            return {"num_requests_running": 0, "prompt_tokens_total": 2000 * n,
+                    "generation_tokens_total": 100 * n}
+        # Three failed reads scattered among good ones.
+        snapshots = [{}, {}, quiet(0), quiet(1), {}, {}, quiet(1), quiet(2),
+                     {}, {}, quiet(2), quiet(3)]
+        _, calls = self.bench("cmd_speed", snapshots, prompt_tokens=[64], runs=3,
+                              max_attempts=12, backoff=0, tg=100)
+        self.assertEqual(len(calls), 6)
 
     def test_effort_repeats_and_counts_each_question(self):
         out, calls = self.bench("cmd_effort", [], reply="391", efforts=["none"], max_tokens=10,

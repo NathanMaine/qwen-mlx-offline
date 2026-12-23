@@ -95,8 +95,8 @@ force_stop() {
 
 # Exits the script: 0 once the model is usable, 1 if it never will be.
 wait_until_ready() {
-  local pid=$1
-  for _ in $(seq 1 "${QWEN_LOAD_TIMEOUT:-600}"); do
+  local pid=$1 deadline=$((SECONDS + ${QWEN_LOAD_TIMEOUT:-600}))
+  while [ "$SECONDS" -lt "$deadline" ]; do
     if is_ready; then echo " ready on :$PORT"; exit 0; fi
     if load_failed; then
       echo; echo "qwen: the model failed to load, see $LOG" >&2
@@ -110,9 +110,6 @@ wait_until_ready() {
 
 case "${1:-start}" in
   start)
-    # Before anything is stopped: a typo or a missing download must not cost
-    # you the model that is already working.
-    [ -d "$MODEL" ] || { echo "qwen: model not found at $MODEL" >&2; exit 1; }
     if other=$(foreign_listener); then
       echo "qwen: port $PORT is in use by another program (pid $other). Set QWEN_PORT." >&2
       exit 1
@@ -126,13 +123,28 @@ case "${1:-start}" in
       fi
       # Still loading? Wait rather than kill it, when it is loading what was
       # asked for, or when nothing in particular was asked for (as from qq).
+      listening=""
+      qwen_listeners | grep -qx "$server" && listening=1
+      # Port open but silent: hung, or merely very busy. We cannot tell which,
+      # so say so instead of killing it or waiting on it.
+      if [ -n "$listening" ] && ! is_up; then
+        echo "qwen: the server on :$PORT (pid $server) is not answering." >&2
+        echo "qwen: if it stays that way: qwen-serve stop, then start again" >&2
+        exit 1
+      fi
       wanted=""
       case "$(ps -ww -o command= -p "$server") " in *" --model $MODEL "*) wanted=1 ;; esac
       [ -z "${2:-}${QWEN_QUANT:-}${QWEN_MODEL:-}" ] && wanted=1
-      if [ -n "$wanted" ] && { ! is_up || is_loading; }; then
+      if [ -n "$wanted" ] && { [ -z "$listening" ] || is_loading; }; then
         printf 'qwen: a model is already loading, waiting '
         wait_until_ready "$server"
       fi
+    fi
+
+    # Before anything is stopped: a typo or a missing download must not cost
+    # you the model that is already working.
+    [ -d "$MODEL" ] || { echo "qwen: model not found at $MODEL" >&2; exit 1; }
+    if [ -n "$server" ]; then
       # Wrong quant loaded, swap it rather than pretending we honoured the ask.
       echo "qwen: swapping $(basename "${cur:-nothing}") -> $(basename "$MODEL")"
       force_stop
@@ -213,7 +225,7 @@ case "${1:-start}" in
         *Qwen3.8*4bit) echo "qwen: 4-bit  (~47 tok/s, 15.5 GB)";;
         *Qwen3.8*8bit) echo "qwen: 8-bit  (~29 tok/s, 28 GB)";;
       esac
-      rss=$(ps -o rss= -p "$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)" 2>/dev/null || true)
+      rss=$(ps -o rss= -p "$(qwen_listeners | head -1)" 2>/dev/null || true)
       [ -n "$rss" ] && awk -v r="$rss" 'BEGIN{printf "qwen: %.1f GB resident\n", r/1024/1024}'
     else echo "qwen: not running"; exit 1; fi
     ;;

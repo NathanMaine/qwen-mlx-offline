@@ -157,7 +157,8 @@ def cmd_speed(args):
                   f"ttft {r['ttft']:5.2f}s  {LABELS[r['clean']]}", file=sys.stderr)
             # Without usable counters no run can ever be called clean, so stop
             # at the runs asked for instead of hammering the server.
-            if max(len(buckets[True]), len(buckets[None])) >= args.runs:
+            never_judged = not (buckets[True] or buckets[False])
+            if len(buckets[True]) >= args.runs or (never_judged and len(buckets[None]) >= args.runs):
                 break
             if r["clean"] is False:
                 time.sleep(args.backoff)

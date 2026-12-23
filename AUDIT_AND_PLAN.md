@@ -54,10 +54,14 @@ Line numbers refer to `main`. "Reproduced" means observed in a live run on 2026-
 | F19 | P1 | COMPLETED | Resource safety | `bin/qwen-serve` | `start 8` without 8-bit weights unloaded the working 4-bit, then failed | Check the weights before stopping anything | `TestServe.test_missing_weights_do_not_unload_the_working_model`; live run |
 | F20 | P1 | COMPLETED | Fake green | `bin/qwen-preflight` | Passed Qwen4 on `mlx-vlm` 0.6.14, which has no Qwen4 model | Require 0.8.6 for Qwen4 | `TestPreflight.test_qwen4_needs_a_runtime_that_has_it`; live run |
 | F21 | P1 | COMPLETED | Measurement | `scripts/spark_bench.py` | Runs could be labelled clean without the evidence; the bat-and-ball pattern accepted `$1.05`; `speed` without metrics sent 12 runs for 3; the repeat counts in the docs had no command | One shared clean/contended/unknown rule, stricter pattern, `--repeat` and `--extra`; concurrency and effort figures re-measured | `TestSparkBench` (11 tests) |
+| F22 | P1 | COMPLETED | Correctness | `bin/qwen-serve` | Second review pass. `qq` failed during a load when its own default quant was not on disk | Check weights only when about to stop or start something | `TestQq.test_waits_for_a_load_even_when_its_own_default_is_not_downloaded` |
+| F23 | P1 | COMPLETED | Hang | `bin/qwen-serve` | Second review pass. A hung server was reported as "already loading", and the timeout counted loop passes, not time (about 110 minutes at the default, extrapolated) | Fail with instructions when the port is open but silent; wall-clock deadline | `TestProcessSafety.test_a_server_that_stopped_answering_is_not_called_loading`, `TestServe.test_the_load_timeout_is_wall_clock_time` |
+| F24 | P3 | COMPLETED | Correctness | `bin/qwen-env` | Second review pass. A program on `[::1]` at the same port blocked a healthy server | Count only IPv4 loopback and wildcard listeners | `TestProcessSafety.test_another_program_on_ipv6_loopback_does_not_block_us` |
+| F25 | P3 | COMPLETED | Measurement | `scripts/spark_bench.py` | Second review pass. Intermittent `/metrics` failures ended `speed` early | Stop on unknown runs only if no run could be judged | `TestSparkBench.test_speed_keeps_going_when_metrics_only_drop_out_now_and_then` |
 
 ## 4. Selected batch, backlog, open decisions
 
-**Selected for this run:** F1 to F5. F6 and F7 are part of the Qwen4 transition itself. F14 and F15 surfaced during the work, and F16 to F21 from an independent review of the first commit; F9 and F10 were pulled in with F16 and F17. All were fixed the same way (failing test first). None is blocked.
+**Selected for this run:** F1 to F5. F6 and F7 are part of the Qwen4 transition itself. F14 and F15 surfaced during the work, and F16 to F21 from an independent review of the first commit; F9 and F10 were pulled in with F16 and F17. F22 to F25 came from a second review pass over those fixes. All were fixed the same way (failing test first). None is blocked.
 
 **Deferred:** F8, F11, F12, F13.
 
@@ -77,3 +81,15 @@ Line numbers refer to `main`. "Reproduced" means observed in a live run on 2026-
    server was started with a LAN bind and `--privileged`. The unprivileged start is untested.
 6. Seen during live runs, not fixed: `qwen-serve` shows the tail of an append-only log on failure, so
    old lines can appear; `qwen-stop` once reported "0.0 GB freed" for a small idle model.
+
+## 5. Final state
+
+| Check | Baseline (`main`) | Final |
+|---|---|---|
+| Automated tests | none | 57 pass, 0 fail (`python3 -m unittest discover -s tests`) |
+| `/bin/bash -n` | 18 files, 0 errors | 19 files, 0 errors |
+| `ruff check` | 4 style findings | the same 4, none new |
+| Live run, real `mlx_vlm.server`, 335 MB test model | start crashed, `qq` HTTP 400, offline check wrong | 0.8.6 and 0.6.14: preflight, start, second start during load, status, `qq`, offline check, stop, stop during load all behave |
+| Real Qwen4 weights on a Mac | not run | **not run** |
+
+The last small set of changes (F22 to F25) had tests and live runs but no third independent review.

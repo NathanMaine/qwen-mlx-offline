@@ -56,7 +56,7 @@ fi
 # Exporting HF_HUB_OFFLINE here only affects this shell. What matters is the
 # environment of the process that does the generating.
 echo "Running server"
-pid=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)
+pid=$(qwen_listeners | head -1)
 if [ -z "$pid" ]; then
   bad "no server on 127.0.0.1:$PORT. Run: qwen-serve start $QUANT"
 else

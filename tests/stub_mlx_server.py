@@ -10,6 +10,7 @@ Environment:
   STUB_LOG         JSON-lines file recording the launch and every chat request
   STUB_LOAD_DELAY  seconds before the model reports loaded (0.8.6 behaviour)
   STUB_LISTEN_DELAY  seconds before the port opens (0.6.14 loads before listening)
+  STUB_HEALTH_DELAY  seconds each /health call takes
   STUB_FAIL_LOAD   report a failed preload
   STUB_STREAM_ERROR  stream an error event under HTTP 200
   STUB_REJECT      reject every chat request with the 422 echo
@@ -55,6 +56,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
+            time.sleep(float(os.environ.get("STUB_HEALTH_DELAY", "0")))
             failed = bool(os.environ.get("STUB_FAIL_LOAD"))
             loaded = ready() and not failed
             self.reply(200, {"status": "healthy",
