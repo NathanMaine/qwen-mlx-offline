@@ -5,8 +5,12 @@
 macOS only, standard library only. Each test gets its own HOME and port, and the
 scripts run under stock /bin/bash because that is where they used to break.
 """
+import argparse
+import contextlib
+import io
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -48,8 +52,13 @@ class Sandbox(unittest.TestCase):
         self.children = []
 
         venv = self.home / ".venvs" / "mlx" / "bin"
+        # The scripts recognise a model server by its command line, so the stub
+        # runs under the real server's name.
+        self.server_script = self.tmp / "fake" / "mlx_vlm.server"
+        self.server_script.parent.mkdir(parents=True)
+        self.server_script.symlink_to(STUB)
         executable(venv / "mlx_vlm.server",
-                   f'#!/bin/sh\nexec "{sys.executable}" "{STUB}" "$@"\n')
+                   f'#!/bin/sh\nexec "{sys.executable}" "{self.server_script}" "$@"\n')
         self.fake_runtime(works=True)
 
         # Fixed hardware facts, so results do not depend on the machine.
@@ -63,6 +72,14 @@ esac
 """)
         executable(stubs / "sw_vers", """#!/bin/sh
 case "$1" in -productVersion) echo 26.6.1 ;; -buildVersion) echo 25G76 ;; esac
+""")
+        # No test may reach the network, or see (let alone kill) a real server.
+        executable(stubs / "curl", """#!/bin/sh
+case "$*" in *huggingface.co*) exit 7 ;; esac
+exec /usr/bin/curl "$@"
+""")
+        executable(stubs / "pgrep", """#!/bin/sh
+[ -n "$STUB_PGREP" ] && echo "$STUB_PGREP" || exit 1
 """)
         self.env = {
             "HOME": str(self.home),
@@ -83,17 +100,17 @@ case "$1" in -productVersion) echo 26.6.1 ;; -buildVersion) echo 25G76 ;; esac
             p.wait()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def fake_runtime(self, works):
+    def fake_runtime(self, works, version="9.9.9"):
         """A venv python whose mlx packages import, or do not."""
-        site = self.tmp / ("site_ok" if works else "site_broken")
+        site = self.tmp / f"site_{works}_{version}"
         for mod, dist in (("mlx", "mlx"), ("mlx_vlm", "mlx-vlm")):
             (site / mod).mkdir(parents=True, exist_ok=True)
             # Like the real mlx: no __version__ on the top-level package.
             (site / mod / "__init__.py").write_text(
                 "" if works else "raise ImportError('broken install')\n")
-            info = site / f"{mod}-9.9.9.dist-info"
+            info = site / f"{mod}-{version}.dist-info"
             info.mkdir(exist_ok=True)
-            (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {dist}\nVersion: 9.9.9\n")
+            (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {dist}\nVersion: {version}\n")
         executable(self.home / ".venvs" / "mlx" / "bin" / "python",
                    f'#!/bin/sh\nPYTHONPATH="{site}" exec "{sys.executable}" "$@"\n')
 
@@ -103,10 +120,11 @@ case "$1" in -productVersion) echo 26.6.1 ;; -buildVersion) echo 25G76 ;; esac
         (path / "config.json").write_text("{}")
         return str(path)
 
-    def serve(self, model, **env):
+    def serve(self, model, script=None, **env):
         """Start the stub directly, as if someone had already launched a server."""
         self.children.append(subprocess.Popen(
-            [sys.executable, str(STUB), "--model", model, "--port", str(self.port)],
+            [sys.executable, str(script or self.server_script),
+             "--model", model, "--port", str(self.port)],
             env={**self.env, **env}, stdin=subprocess.DEVNULL))
         for _ in range(100):
             if self.health() is not None:
@@ -124,6 +142,17 @@ case "$1" in -productVersion) echo 26.6.1 ;; -buildVersion) echo 25G76 ;; esac
     def run_script(self, *cmd, env=None, timeout=60):
         return subprocess.run(list(cmd), env={**self.env, **(env or {})}, timeout=timeout,
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def start_in_background(self, quant, **env):
+        """Run `qwen-serve start` without waiting; return once the server process exists."""
+        self.children.append(subprocess.Popen(
+            ["qwen-serve", "start", quant], env={**self.env, **env}, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        for _ in range(100):
+            if self.launches():
+                return
+            time.sleep(0.05)
+        self.fail("the server was never launched")
 
     def entries(self):
         if not self.log.exists():
@@ -166,6 +195,77 @@ class TestQq(Sandbox):
         self.serve(self.model(f"{QWEN38}-4bit"))
         r = self.run_script("qq", "--think", "--effort", "medium", "hello")
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+    def test_starts_the_server_when_none_is_running(self):
+        model = self.model(f"{QWEN4}-4bit")
+        r = self.run_script("qq", "hi")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.requests()[-1]["model"], model)
+
+    def test_a_failure_mid_stream_is_not_success(self):
+        self.serve(self.model(f"{QWEN4}-4bit"), STUB_STREAM_ERROR="1")
+        r = self.run_script("qq", "hi")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("out of memory", r.stderr)
+
+    def test_waits_for_a_load_in_progress_instead_of_restarting_it(self):
+        self.model(f"{QWEN4}-4bit")
+        loading = self.model(f"{QWEN4}-8bit")
+        self.serve(loading, STUB_LOAD_DELAY="3")
+        r = self.run_script("qq", "hi")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(self.requests()[-1]["model"], loading)
+
+
+class TestLocalAgent(Sandbox):
+    def test_each_launcher_passes_its_own_quant(self):
+        executable(self.tmp / "stubs" / "qwen", '#!/bin/sh\necho "agent $@"\n')
+        for quant in ("4", "8"):
+            model = self.model(f"{QWEN4}-{quant}bit")
+            r = self.run_script(f"qwen-local-{quant}")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"agent -m {model}", r.stdout)
+
+
+class TestProcessSafety(Sandbox):
+    """What start and stop are allowed to kill."""
+
+    def unrelated_app(self):
+        # Also answers 200 on /health, like plenty of web apps on port 8080.
+        self.serve("x", script=STUB)
+        return self.children[-1]
+
+    def test_start_leaves_an_unrelated_app_alone(self):
+        app = self.unrelated_app()
+        self.model(f"{QWEN4}-4bit")
+        r = self.run_script("qwen-serve", "start", "4")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("in use", r.stderr)
+        self.assertIsNone(app.poll(), "the other app was killed")
+
+    def test_stop_leaves_an_unrelated_app_alone(self):
+        app = self.unrelated_app()
+        self.run_script("qwen-serve", "stop")
+        self.run_script("qwen-stop", env={"STUB_PGREP": str(app.pid)})
+        self.assertIsNone(app.poll(), "the other app was killed")
+
+    def test_qwen_stop_still_stops_the_server(self):
+        self.serve(self.model(f"{QWEN4}-4bit"))
+        r = self.run_script("qwen-stop")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNotNone(self.children[-1].wait(timeout=10))
+
+    def test_stop_reaches_a_server_that_is_not_listening_yet(self):
+        self.model(f"{QWEN4}-4bit")
+        self.start_in_background("4", STUB_LISTEN_DELAY="20")
+        r = self.run_script("qwen-serve", "stop")
+        self.assertIn("stopped", r.stdout)
+        with self.assertRaises(ProcessLookupError):
+            for _ in range(100):
+                os.kill(self.launches()[0]["pid"], 0)
+                time.sleep(0.1)
 
 
 class TestServe(Sandbox):
@@ -237,6 +337,35 @@ class TestServe(Sandbox):
             r = self.run_script(script)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_second_start_while_loading_does_not_launch_again(self):
+        self.model(f"{QWEN4}-4bit")
+        self.start_in_background("4", STUB_LOAD_DELAY="3")
+        time.sleep(1)
+        r = self.run_script("qwen-serve", "start", "4")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_second_start_before_the_port_opens_does_not_launch_again(self):
+        self.model(f"{QWEN4}-4bit")
+        self.start_in_background("4", STUB_LISTEN_DELAY="3")
+        r = self.run_script("qwen-serve", "start", "4")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_missing_weights_do_not_unload_the_working_model(self):
+        self.model(f"{QWEN4}-4bit")
+        self.run_script("qwen-serve", "start", "4")
+        r = self.run_script("qwen-serve", "start", "8")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("model not found", r.stderr)
+        self.assertIsNotNone(self.health(), "the 4-bit server was stopped")
+
+    def test_a_failed_load_is_reported(self):
+        self.model(f"{QWEN4}-4bit")
+        r = self.run_script("qwen-serve", "start", "4", env={"STUB_FAIL_LOAD": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("failed to load", r.stderr)
+
     def test_unknown_generation_is_refused(self):
         r = self.run_script("qwen-serve", "start", "4", env={"QWEN_GEN": "5"})
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
@@ -285,6 +414,14 @@ class TestPreflight(Sandbox):
         r = self.run_script("qwen-preflight", "4")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("mlx 9.9.9", r.stdout)
+
+    def test_qwen4_needs_a_runtime_that_has_it(self):
+        # What a user gets after `git pull` without re-running install.sh.
+        self.model(f"{QWEN4}-4bit")
+        self.fake_runtime(works=True, version="0.6.14")
+        r = self.run_script("qwen-preflight", "4")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("install.sh", r.stdout)
 
     def test_fails_when_the_runtime_cannot_import(self):
         self.model(f"{QWEN4}-4bit")
@@ -395,6 +532,75 @@ class TestSparkBench(Sandbox):
 
     def test_no_metrics_is_unknown_not_clean(self):
         self.assertIsNone(self.classify({}, {}))
+
+    def test_missing_token_counters_are_unknown_not_clean(self):
+        self.assertIsNone(self.classify({"num_requests_running": 0}, {"num_requests_running": 0}))
+
+    def test_someone_elses_output_is_contended(self):
+        self.assertFalse(self.classify(
+            {"num_requests_running": 0, "prompt_tokens_total": 10, "generation_tokens_total": 5},
+            {"num_requests_running": 0, "prompt_tokens_total": 2010, "generation_tokens_total": 900}))
+
+    def test_a_server_already_busy_is_contended(self):
+        self.assertFalse(self.classify(
+            {"num_requests_running": 1, "prompt_tokens_total": 10, "generation_tokens_total": 5},
+            {"num_requests_running": 0, "prompt_tokens_total": 2010, "generation_tokens_total": 105}))
+
+    def bench(self, command, snapshots, reply=None, **options):
+        """Run one subcommand against fake counters and a fake server; return its output."""
+        sys.path.insert(0, str(REPO / "scripts"))
+        import spark_bench
+        calls = []
+
+        def chat(*a):
+            calls.append(a)
+            return {"prompt_tokens": 2000, "completion_tokens": 100, "span": 2.0, "ttft": 0.5,
+                    "total": 2.5, "finish": "stop", "content": reply or "x"}
+
+        real = spark_bench.metrics, spark_bench.chat, spark_bench.time.sleep
+        spark_bench.metrics = lambda base, s=iter(snapshots): next(s, {})
+        spark_bench.chat = chat
+        spark_bench.time.sleep = lambda s: None
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                getattr(spark_bench, command)(argparse.Namespace(base_url="u", model="m", **options))
+        finally:
+            spark_bench.metrics, spark_bench.chat, spark_bench.time.sleep = real
+        return out.getvalue(), calls
+
+    def test_concurrency_without_metrics_is_not_called_clean(self):
+        out, _ = self.bench("cmd_concurrency", [], levels=[1], runs=1, tg=100)
+        self.assertIn("unknown", out)
+        self.assertNotIn("clean", out)
+
+    def test_concurrency_notices_a_foreign_prompt(self):
+        out, _ = self.bench("cmd_concurrency", [
+            {"num_requests_running": 0, "prompt_tokens_total": 0, "generation_tokens_total": 0},
+            {"num_requests_running": 0, "prompt_tokens_total": 90000, "generation_tokens_total": 100}],
+            levels=[1], runs=1, tg=100)
+        self.assertIn("contended", out)
+
+    def test_speed_without_metrics_stops_at_the_runs_asked_for(self):
+        _, calls = self.bench("cmd_speed", [], prompt_tokens=[64], runs=3, max_attempts=12,
+                              backoff=0, tg=100)
+        self.assertEqual(len(calls), 3)
+
+    def test_effort_repeats_and_counts_each_question(self):
+        out, calls = self.bench("cmd_effort", [], reply="391", efforts=["none"], max_tokens=10,
+                                repeat=5, extra={"temperature": 0.7})
+        self.assertEqual(len(calls), 30)
+        self.assertIn("| 17 x 23 | 5/5 |", out)
+        self.assertEqual(calls[0][4], {"reasoning_effort": "none", "temperature": 0.7})
+
+    def test_the_bats_price_is_not_accepted_as_the_balls(self):
+        sys.path.insert(0, str(REPO / "scripts"))
+        import spark_bench
+        pattern = dict((n, p) for n, _, p in spark_bench.QUESTIONS)["bat and ball"]
+        for wrong in ("$1.05", "1.05", "$0.10", "$0.50", "15 cents"):
+            self.assertIsNone(re.search(pattern, wrong), wrong)
+        for right in ("$0.05", "0.05", "$.05", "5 cents", "five cents", "5¢", "The ball costs $0.05."):
+            self.assertIsNotNone(re.search(pattern, right), right)
 
 
 if __name__ == "__main__":

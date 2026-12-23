@@ -5,13 +5,17 @@
 # port-only check reports "unloaded" while the memory is still in use.
 set -euo pipefail
 
-PORT="${QWEN_PORT:-8080}"
+# Shared settings. install.sh symlinks these scripts, so follow the link first.
+SELF="${BASH_SOURCE[0]}"
+[ -L "$SELF" ] && SELF="$(readlink "$SELF")"
+. "$(cd "$(dirname "$SELF")" && pwd)/qwen-env"
 
 # Every process holding the model, whether or not it still has the socket.
 model_pids() {
-  { lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true
-    pgrep -f "mlx_vlm.server" 2>/dev/null || true
-  } | sort -u
+  local p
+  for p in $({ qwen_listeners || true; pgrep -f "mlx_vlm.server" 2>/dev/null; } | sort -u); do
+    if qwen_is_server_pid "$p"; then echo "$p"; fi
+  done
 }
 
 pids=$(model_pids)

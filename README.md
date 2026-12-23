@@ -71,7 +71,7 @@ Measured on 2026-12-23, reasoning off, 3 clean runs per row:
 | 32,200 | 40.8 t/s | 7.5 s |
 | 128,641 | 39.8 t/s | 31.4 s |
 
-Four requests at once give about 93 t/s in total.
+Four requests at once give about 96 t/s in total.
 
 - [docs/SPARK.md](docs/SPARK.md): how it is served, the launcher, the flags,
   memory budget, and operations
@@ -97,6 +97,9 @@ output twice.
 - `qwen-serve` crashed on macOS's stock bash when no drafter was present
 - `qwen-offline-check` could report success on a rejected request
 - `qq` could swap a different model into the server
+- `qwen-serve` and `qwen-stop` could kill an unrelated program on the same port;
+  they now only signal MLX servers
+- A second `start` during a load killed it and began again
 - The server is now started with the Hugging Face Hub disabled
 - `tests/` runs the scripts against a stub server:
   `python3 -m unittest discover -s tests`

@@ -3,7 +3,9 @@
 > **Qwen4 update.** The commands now run Qwen4-35B-A3B unless `QWEN_GEN=3.8` is
 > set. What changes: a bare `qwen-serve start` loads the 4-bit; `--effort` and
 > `qwen-think` take `low`, `high`, `xhigh`; there is no separate drafter; and
-> `qwen-spark` asks for `qwen4-35b-a3b-fp8` ([SPARK.md](SPARK.md)). The speeds,
+> `qwen-spark` asks for `qwen4-35b-a3b-fp8` ([SPARK.md](SPARK.md)).
+> `start` waits for a load already in progress, and `start` and `stop` only
+> signal MLX servers, never another program on the port. The speeds,
 > sizes and timings below were measured with Qwen3.8.
 
 Running a local model well is mostly a question of friction. A 27B model that

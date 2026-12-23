@@ -32,6 +32,28 @@ mkdir -p "$STATE"
 
 is_up() { qwen_health >/dev/null 2>&1; }
 
+is_loading() { qwen_health | grep -q '"preload_in_progress"[[:space:]]*:[[:space:]]*true'; }
+
+# Our servers on this port: those listening, plus one we launched that has not
+# opened the port yet (older mlx_vlm loads the model before it listens).
+server_pids() {
+  local p
+  {
+    for p in $(qwen_listeners); do qwen_is_server_pid "$p" && echo "$p"; done
+    p=$(cat "$PIDFILE" 2>/dev/null || true)
+    if [ -n "$p" ] && qwen_is_server_pid "$p"; then
+      case "$(ps -ww -o command= -p "$p") " in *" --port $PORT "*) echo "$p" ;; esac
+    fi
+  } | sort -u
+}
+
+# Pid of a program on the port that is not a model server.
+foreign_listener() {
+  local p
+  for p in $(qwen_listeners); do qwen_is_server_pid "$p" || { echo "$p"; return 0; }; done
+  return 1
+}
+
 # Usable, not merely listening: newer mlx_vlm answers while still loading.
 is_ready() {
   local h
@@ -42,7 +64,7 @@ is_ready() {
 
 load_failed() { qwen_health | grep -q '"preload_failures"[[:space:]]*:[[:space:]]*{[[:space:]]*"'; }
 
-# Free the port even when we did not write the pidfile (e.g. a hand-started
+# Stop our server even when we did not write the pidfile (e.g. a hand-started
 # server). Killing by pidfile alone silently leaves the old quant serving.
 #
 # Waits for the PROCESS to exit, not just the socket to close: mlx_vlm.server
@@ -50,7 +72,7 @@ load_failed() { qwen_health | grep -q '"preload_failures"[[:space:]]*:[[:space:]
 # reports "unloaded" with tens of GB still resident. Escalates to KILL.
 force_stop() {
   local pids p
-  pids=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+  pids=$(server_pids)
   [ -z "$pids" ] && { rm -f "$PIDFILE"; return 0; }
 
   kill $pids 2>/dev/null || true
@@ -71,18 +93,50 @@ force_stop() {
   rm -f "$PIDFILE"
 }
 
+# Exits the script: 0 once the model is usable, 1 if it never will be.
+wait_until_ready() {
+  local pid=$1
+  for _ in $(seq 1 "${QWEN_LOAD_TIMEOUT:-600}"); do
+    if is_ready; then echo " ready on :$PORT"; exit 0; fi
+    if load_failed; then
+      echo; echo "qwen: the model failed to load, see $LOG" >&2
+      tail -20 "$LOG" >&2; force_stop; exit 1
+    fi
+    kill -0 "$pid" 2>/dev/null || { echo; echo "qwen: server died, see $LOG" >&2; tail -20 "$LOG" >&2; exit 1; }
+    printf '.'; sleep 1
+  done
+  echo; echo "qwen: timed out waiting for server, see $LOG" >&2; exit 1
+}
+
 case "${1:-start}" in
   start)
-    if is_up; then
+    # Before anything is stopped: a typo or a missing download must not cost
+    # you the model that is already working.
+    [ -d "$MODEL" ] || { echo "qwen: model not found at $MODEL" >&2; exit 1; }
+    if other=$(foreign_listener); then
+      echo "qwen: port $PORT is in use by another program (pid $other). Set QWEN_PORT." >&2
+      exit 1
+    fi
+
+    server=$(server_pids | head -1)
+    if [ -n "$server" ]; then
       cur=$(qwen_loaded_model)
       if [ "$cur" = "$MODEL" ] && is_ready; then
         echo "qwen: already serving ${QUANT}-bit on :$PORT"; exit 0
+      fi
+      # Still loading? Wait rather than kill it, when it is loading what was
+      # asked for, or when nothing in particular was asked for (as from qq).
+      wanted=""
+      case "$(ps -ww -o command= -p "$server") " in *" --model $MODEL "*) wanted=1 ;; esac
+      [ -z "${2:-}${QWEN_QUANT:-}${QWEN_MODEL:-}" ] && wanted=1
+      if [ -n "$wanted" ] && { ! is_up || is_loading; }; then
+        printf 'qwen: a model is already loading, waiting '
+        wait_until_ready "$server"
       fi
       # Wrong quant loaded, swap it rather than pretending we honoured the ask.
       echo "qwen: swapping $(basename "${cur:-nothing}") -> $(basename "$MODEL")"
       force_stop
     fi
-    [ -d "$MODEL" ] || { echo "qwen: model not found at $MODEL" >&2; exit 1; }
 
     # Speculative decoding only when the drafter is actually present.
     spec=()
@@ -132,22 +186,22 @@ case "${1:-start}" in
 
     printf 'qwen: loading %s%s ' "$(basename "$MODEL")" \
       "$([ ${#spec[@]} -gt 0 ] && echo ' +MTP' || echo '')"
-    for _ in $(seq 1 "${QWEN_LOAD_TIMEOUT:-600}"); do
-      if is_ready; then echo " ready on :$PORT"; exit 0; fi
-      if load_failed; then
-        echo; echo "qwen: the model failed to load, see $LOG" >&2
-        tail -20 "$LOG" >&2; force_stop; exit 1
-      fi
-      kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { echo; echo "qwen: server died, see $LOG" >&2; tail -20 "$LOG" >&2; exit 1; }
-      printf '.'; sleep 1
-    done
-    echo; echo "qwen: timed out waiting for server, see $LOG" >&2; exit 1
+    wait_until_ready "$(cat "$PIDFILE")"
     ;;
   stop)
-    if is_up; then force_stop; echo "qwen: stopped"; else echo "qwen: not running"; rm -f "$PIDFILE"; fi
+    if [ -n "$(server_pids)" ]; then
+      force_stop; echo "qwen: stopped"
+    else
+      rm -f "$PIDFILE"
+      if other=$(foreign_listener); then
+        echo "qwen: not running (port $PORT belongs to another program, pid $other, left alone)"
+      else
+        echo "qwen: not running"
+      fi
+    fi
     ;;
   status)
-    if is_up; then
+    if is_up && ! foreign_listener >/dev/null; then
       # Report what is ACTUALLY loaded, not the default $MODEL would resolve to.
       cur=$(qwen_loaded_model)
       echo "qwen: serving on :$PORT (model ${cur:-none loaded})"

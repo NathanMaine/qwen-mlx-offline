@@ -56,8 +56,8 @@ esac
 echo "Runtime"
 if [ -x "$VENV/bin/python" ]; then
   ok "venv $VENV"
-  "$VENV/bin/python" - <<'PY' || fail=1
-import importlib, sys
+  "$VENV/bin/python" - "$QWEN_MIN_MLX_VLM" "$QWEN_NAME" <<'PY' || fail=1
+import importlib, re, sys
 from importlib import metadata
 bad = False
 for mod, dist in (("mlx", "mlx"), ("mlx_vlm", "mlx-vlm")):
@@ -67,6 +67,12 @@ for mod, dist in (("mlx", "mlx"), ("mlx_vlm", "mlx-vlm")):
     except Exception as e:
         bad = True
         print(f"  \033[31m✗\033[0m {mod}: {e}")
+def numbers(v):
+    return tuple(int(n) for n in re.findall(r"\d+", v)[:3])
+minimum, name = sys.argv[1:3]
+if not bad and numbers(metadata.version("mlx-vlm")) < numbers(minimum):
+    bad = True
+    print(f"  \033[31m✗\033[0m {name} needs mlx-vlm {minimum} or newer. Re-run install.sh")
 sys.exit(1 if bad else 0)
 PY
   echo "     (versions this repo measured are in VERSIONS.md)"

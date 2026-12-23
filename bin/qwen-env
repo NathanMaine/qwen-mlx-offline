@@ -18,6 +18,7 @@ case "$QWEN_GEN" in
     QWEN_RAM_4=48; QWEN_RAM_8=96
     QWEN_DISK_4=35; QWEN_DISK_8=62
     QWEN_EFFORTS="low high xhigh"
+    QWEN_MIN_MLX_VLM=0.8.6   # first release with the qwen4_moe model
     ;;
   3.8)
     QWEN_NAME="Qwen3.8-27B"
@@ -26,6 +27,7 @@ case "$QWEN_GEN" in
     QWEN_RAM_4=32; QWEN_RAM_8=64
     QWEN_DISK_4=20; QWEN_DISK_8=30
     QWEN_EFFORTS="low medium xhigh"
+    QWEN_MIN_MLX_VLM=0.6.14
     ;;
   *)
     echo "qwen: unknown QWEN_GEN '$QWEN_GEN' (expected 4 or 3.8)" >&2
@@ -39,6 +41,15 @@ qwen_model_path() { printf '%s/%s-%sbit' "$QWEN_MODEL_ROOT" "$QWEN_NAME" "$1"; }
 # one; /v1/models may also list every other model in the Hugging Face cache.
 qwen_health() { curl -sf -m 5 "http://127.0.0.1:$QWEN_PORT/health" 2>/dev/null; }
 
+# True only for an MLX model server. Anything else on the port is someone
+# else's program and is never signalled.
+qwen_is_server_pid() {
+  ps -ww -o command= -p "$1" 2>/dev/null | grep -Eq '(^|/| )mlx_(vlm|lm)[. ]server( |$)'
+}
+
+qwen_listeners() { lsof -tiTCP:"$QWEN_PORT" -sTCP:LISTEN 2>/dev/null; }
+
 qwen_loaded_model() {
-  qwen_health | sed -n 's/.*"loaded_model"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+  # Succeeds with no output when the server is not answering yet.
+  { qwen_health || true; } | sed -n 's/.*"loaded_model"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
 }

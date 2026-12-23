@@ -28,7 +28,7 @@ Every script reads environment variables, so nothing needs editing.
 | `QWEN_QUANT` | `4` for Qwen4, `8` for 3.8 | Which quant `qwen-serve start` loads |
 | `QWEN_MODEL` | `$QWEN_MODEL_ROOT/<name>-{QUANT}bit` | Target model path |
 | `QWEN_DRAFT_MODEL` | none for Qwen4, `Qwen3.8-27B-MTP-4bit` for 3.8 | MTP drafter |
-| `QWEN_PORT` | `8080` | Listen port (loopback only) |
+| `QWEN_PORT` | `8080` | Listen port (loopback only). If another program holds it, `start` refuses and leaves that program running |
 | `QWEN_NO_MTP` | unset | Set to disable speculative decoding |
 | `QWEN_KV_SIZE` | `262144` | `--max-kv-size`, must exceed prompt + max_generation |
 | `QWEN_KV_BITS` | `8` | KV cache quantisation; the real memory saver |

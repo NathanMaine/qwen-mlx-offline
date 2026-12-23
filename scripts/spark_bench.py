@@ -34,7 +34,7 @@ QUESTIONS = [
     ("17 x 23", "What is 17 multiplied by 23? Reply with the number only.", r"\b391\b"),
     ("taxicab", "What is the smallest taxicab number? Reply with the number only.", r"\b1729\b"),
     ("bat and ball", "A bat and a ball cost $1.10. The bat costs $1.00 more than the ball. "
-                     "What does the ball cost? Reply with the amount only.", r"(0?\.05|\b5 cents)"),
+                     "What does the ball cost? Reply with the amount only.", r"(?i)(?<![\d.])0?\.05(?!\d)|(?<![\d.])(?:5|five)\s*(?:cents?\b|¢)"),
     ("primes 1-30", "How many prime numbers are there between 1 and 30? Reply with the number only.", r"\b10\b"),
     ("anagram", "Are 'listen' and 'silent' anagrams? Reply yes or no only.", r"(?i)\byes\b"),
     ("weekday", "Today is Monday. What day of the week is it 45 days from now? "
@@ -98,20 +98,25 @@ def chat(base, model, prompt, max_tokens, extra):
             "finish": finish, "content": "".join(text), "reasoning": "".join(thought)}
 
 
-def measured(base, model, prompt, max_tokens, extra, slack=64):
+def judge(before, after, prompt_tokens, completion_tokens, slack=64):
+    """Did anyone else use the server between two snapshots? None if unknowable."""
+    needed = ("prompt_tokens_total", "generation_tokens_total")
+    if any(k not in before or k not in after for k in needed):
+        return None
+    own = dict(zip(needed, (prompt_tokens, completion_tokens)))
+    return (before.get("num_requests_running", 0) == 0
+            and after.get("num_requests_running", 0) == 0
+            and all(after[k] - before[k] - own[k] <= slack for k in needed))
+
+
+def measured(base, model, prompt, max_tokens, extra):
     """Run one request and decide whether anyone else used the server meanwhile."""
     before = metrics(base)
     r = chat(base, model, prompt, max_tokens, extra)
     time.sleep(1.0)  # counters lag the last chunk slightly
     after = metrics(base)
     delta = {k: after.get(k, 0) - before.get(k, 0) for k in after}
-    if not after:
-        r["clean"] = None
-    else:
-        foreign_in = delta.get("prompt_tokens_total", 0) - r["prompt_tokens"]
-        foreign_out = delta.get("generation_tokens_total", 0) - r["completion_tokens"]
-        r["clean"] = (before.get("num_requests_running", 0) == 0
-                      and foreign_in <= slack and foreign_out <= slack)
+    r["clean"] = judge(before, after, r["prompt_tokens"], r["completion_tokens"])
     r["drafted"] = delta.get("spec_decode_num_draft_tokens_total", 0)
     r["accepted"] = delta.get("spec_decode_num_accepted_tokens_total", 0)
     return r
@@ -132,6 +137,9 @@ def spread(values):
     return f"{statistics.mean(values):.1f} ± {statistics.stdev(values):.1f}"
 
 
+LABELS = {True: "clean", False: "contended", None: "unknown"}
+
+
 def cmd_speed(args):
     thinking_off = {"reasoning_effort": "none", "ignore_eos": True}
     results = []
@@ -146,18 +154,19 @@ def cmd_speed(args):
             r["prefill"] = r["prompt_tokens"] / r["ttft"]
             buckets[r["clean"]].append(r)
             print(f"  ~{size:>6} tok  attempt {attempt + 1}: {r['decode']:5.1f} t/s  "
-                  f"ttft {r['ttft']:5.2f}s  {'CLEAN' if r['clean'] else 'contended'}",
-                  file=sys.stderr)
-            if len(buckets[True]) >= args.runs:
+                  f"ttft {r['ttft']:5.2f}s  {LABELS[r['clean']]}", file=sys.stderr)
+            # Without usable counters no run can ever be called clean, so stop
+            # at the runs asked for instead of hammering the server.
+            if max(len(buckets[True]), len(buckets[None])) >= args.runs:
                 break
-            if not r["clean"]:
+            if r["clean"] is False:
                 time.sleep(args.backoff)
         results.append((size, buckets))
 
     print("| Prompt tokens | Condition | Runs | Decode t/s | TTFT s | Prefill t/s | MTP acceptance |")
     print("|---|---|---|---|---|---|---|")
     for size, buckets in results:
-        for key, label in ((True, "clean"), (False, "contended"), (None, "unknown")):
+        for key, label in LABELS.items():
             rs = buckets[key]
             if not rs:
                 continue
@@ -166,7 +175,7 @@ def cmd_speed(args):
             print(f"| {rs[0]['prompt_tokens']} | {label} | {len(rs)} | "
                   f"{spread([r['decode'] for r in rs])} | {spread([r['ttft'] for r in rs])} | "
                   f"{spread([r['prefill'] for r in rs])} | {acc} |")
-    if any(len(b[True]) < args.runs for _, b in results):
+    if any(len(b[True]) < args.runs for _, b in results):  # includes "unknown"
         print(f"\nWARNING: fewer than {args.runs} clean runs for at least one size.")
 
 
@@ -186,36 +195,44 @@ def cmd_concurrency(args):
             wall = time.perf_counter() - start
             time.sleep(1.0)
             after = metrics(args.base_url)
-            foreign = (after.get("generation_tokens_total", 0) - before.get("generation_tokens_total", 0)
-                       - sum(r["completion_tokens"] for r in rs))
-            clean = before.get("num_requests_running", 0) == 0 and foreign <= 64
+            label = LABELS[judge(before, after, sum(r["prompt_tokens"] for r in rs),
+                                 sum(r["completion_tokens"] for r in rs))]
             total = sum(r["completion_tokens"] for r in rs) / wall
             each = [(r["completion_tokens"] - 1) / r["span"] for r in rs if r["span"] > 0]
-            print(f"| {n} | {'clean' if clean else 'contended'} | {total:.1f} | {spread(each)} |")
+            print(f"| {n} | {label} | {total:.1f} | {spread(each)} |")
 
 
 def cmd_effort(args):
     print("| Effort | Correct | Mean wall s | Mean output tokens | Runs with no answer | Clean runs |")
     print("|---|---|---|---|---|---|")
+    passed = {}
     for effort in args.efforts:
-        rs, correct, wrong = [], 0, []
+        rs, wrong = [], []
         for name, question, pattern in QUESTIONS:
-            r = measured(args.base_url, args.model, question, args.max_tokens,
-                         {"reasoning_effort": effort})
-            rs.append(r)
-            ok = bool(re.search(pattern, r["content"]))
-            correct += ok
-            if not ok:
-                wrong.append(f"{name}: {r['content'].strip()[:40]!r} ({r['finish']})")
-            print(f"  {effort:5} {name:13} {r['total']:6.1f}s {r['completion_tokens']:6} tok "
-                  f"{'ok' if ok else 'WRONG'}", file=sys.stderr)
+            passed[name, effort] = 0
+            for _ in range(args.repeat):
+                r = measured(args.base_url, args.model, question, args.max_tokens,
+                             {"reasoning_effort": effort, **args.extra})
+                rs.append(r)
+                ok = bool(re.search(pattern, r["content"]))
+                passed[name, effort] += ok
+                if not ok:
+                    wrong.append(f"{name}: {r['content'].strip()[:40]!r} ({r['finish']})")
+                print(f"  {effort:5} {name:13} {r['total']:6.1f}s {r['completion_tokens']:6} tok "
+                      f"{'ok' if ok else 'WRONG'}", file=sys.stderr)
         empty = sum(not r["content"].strip() for r in rs)
-        print(f"| {effort} | {correct}/{len(QUESTIONS)} | "
+        print(f"| {effort} | {sum(passed[n, effort] for n, _, _ in QUESTIONS)}/{len(rs)} | "
               f"{statistics.mean(r['total'] for r in rs):.1f} | "
               f"{statistics.mean(r['completion_tokens'] for r in rs):.0f} | {empty} | "
               f"{sum(bool(r['clean']) for r in rs)}/{len(rs)} |")
         for w in wrong:
             print(f"  wrong at {effort}: {w}", file=sys.stderr)
+    if args.repeat > 1:
+        print("\n| Question | " + " | ".join(args.efforts) + " |")
+        print("|---|" + "---|" * len(args.efforts))
+        for name, _, _ in QUESTIONS:
+            cells = " | ".join(f"{passed[name, e]}/{args.repeat}" for e in args.efforts)
+            print(f"| {name} | {cells} |")
 
 
 def cmd_sampling(args):
@@ -248,6 +265,9 @@ def main():
     e = sub.add_parser("effort")
     e.add_argument("--efforts", nargs="+", default=["none", "low", "high", "xhigh"])
     e.add_argument("--max-tokens", type=int, default=16384)
+    e.add_argument("--repeat", type=int, default=1, help="samples per question")
+    e.add_argument("--extra", type=json.loads, default={},
+                   help='more request fields as JSON, e.g. \'{"temperature": 0.7}\'')
     e.set_defaults(func=cmd_effort)
     c = sub.add_parser("concurrency")
     c.add_argument("--levels", type=int, nargs="+", default=[1, 4])

@@ -79,7 +79,11 @@ def stream(model: str, messages, think: bool, max_tokens: int, effort: str = "lo
             if body == "[DONE]":
                 break
             try:
-                delta = json.loads(body)["choices"][0]["delta"]
+                event = json.loads(body)
+                # mlx_vlm reports a failed generation inside an HTTP 200 stream.
+                if event.get("error"):
+                    sys.exit(f"\nqwen: generation failed: {event['error']}")
+                delta = event["choices"][0]["delta"]
             except (json.JSONDecodeError, KeyError, IndexError):
                 continue
             if reasoning := (delta.get("reasoning") or ""):

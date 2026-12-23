@@ -8,7 +8,10 @@ depend on, including the awkward ones:
 
 Environment:
   STUB_LOG         JSON-lines file recording the launch and every chat request
-  STUB_LOAD_DELAY  seconds before the model reports loaded
+  STUB_LOAD_DELAY  seconds before the model reports loaded (0.8.6 behaviour)
+  STUB_LISTEN_DELAY  seconds before the port opens (0.6.14 loads before listening)
+  STUB_FAIL_LOAD   report a failed preload
+  STUB_STREAM_ERROR  stream an error event under HTTP 200
   STUB_REJECT      reject every chat request with the 422 echo
 """
 import argparse
@@ -52,10 +55,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
+            failed = bool(os.environ.get("STUB_FAIL_LOAD"))
+            loaded = ready() and not failed
             self.reply(200, {"status": "healthy",
-                             "loaded_model": args.model if ready() else None,
-                             "model_ready": ready(), "preload_failures": {},
-                             "loaded_models": []})
+                             "loaded_model": args.model if loaded else None,
+                             "model_ready": loaded,
+                             "preload_failures": {"text_generation": {"error": "boom"}} if failed else {},
+                             "preload_in_progress": not ready(),
+                             "loaded_models": {}})
         elif self.path == "/v1/models":
             ids = ([args.model] if ready() else []) + ["/zzz/some-other-cached-model"]
             self.reply(200, {"object": "list", "data": [{"id": i} for i in ids]})
@@ -69,6 +76,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(422, {"detail": [{"msg": "Field required", "input": body}]})
         elif body["model"] != args.model:
             self.reply(400, {"detail": "model not available"})
+        elif body.get("stream") and os.environ.get("STUB_STREAM_ERROR"):
+            self.reply(200, 'data: {"error": "out of memory"}\n\ndata: [DONE]\n\n', "text/event-stream")
         elif body.get("stream"):
             chunk = {"choices": [{"delta": {"content": "OFFLINE OK"}, "finish_reason": None}]}
             self.reply(200, f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
@@ -78,4 +87,5 @@ class Handler(BaseHTTPRequestHandler):
 
 record({"launch": {"argv": os.sys.argv[1:], "model": args.model, "pid": os.getpid(),
                    "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE")}})
+time.sleep(float(os.environ.get("STUB_LISTEN_DELAY", "0")))
 ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
