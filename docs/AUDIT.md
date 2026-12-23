@@ -1,3 +1,21 @@
+# Demo and review pass (2026-12-23)
+
+An independent review of the demo tooling and README found these. Fixed, each with a failing test first:
+
+- `qq`, `qwen-serve`, `qwen-offline-check` and `qwen-bench` sent requests for `127.0.0.1` to an
+  `http_proxy` from the environment, prompt included.
+- `qwen-think` treated any address containing `localhost` or `127.0.0.1` as local.
+- In the new demo tooling: the scan missed several token formats and skipped most checks for a file
+  with one stray byte, `--out` could delete a folder it had not made, and a killed run left its server
+  running.
+
+Still open:
+
+- `qwen_is_server_pid` goes by the command line, so a command that only names `mlx_vlm.server` (for
+  example `tail -f` on that file) counts as a server. `qwen-stop` would stop it.
+- `qwen-serve` checks only that the model folder exists, so a half-finished download unloads the
+  working model before it fails.
+
 # Audit and plan, second run (2026-12-23)
 
 Audited at `main` commit `56310b9`, on branch `audit-run-2`. The first run's record is below, unchanged.
@@ -147,9 +165,8 @@ Line numbers refer to `main`. "Reproduced" means observed in a live run on 2026-
    the default costs about one extra second per question.
 2. `qwen-cloud` still defaults to `qwen3.8-max`. The Qwen4 cloud model id was not verified against an
    account, and a wrong default breaks the command and affects quota.
-3. Git history contains an absolute home-directory path in two early commits (`1b70331`, removed in
-   `85e8c5f`) and personal email addresses as commit authors. Removing them means rewriting published
-   history.
+3. Git history of this public repo still holds some personal details in early commits and in commit
+   metadata. Removing them means rewriting published history.
 4. The Qwen4 MLX path has not been run with real Qwen4 weights. Doing so needs a 32 GB download and
    about 33 GB of GPU memory.
 5. `spark/run-qwen4-35b-a3b-fp8.sh` binds loopback and runs unprivileged by default. The running

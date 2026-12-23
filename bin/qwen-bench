@@ -11,12 +11,14 @@ import json, os, statistics, sys, time, urllib.request
 
 BASE = f"http://127.0.0.1:{os.environ.get('QWEN_PORT', '8080')}"
 GB = 1024**3
+# Never through a proxy: the server is on this machine.
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def loaded_model():
     # /health names the loaded model. /v1/models can list other cached models
     # first, and requesting one of those would evict what is loaded.
-    with urllib.request.urlopen(f"{BASE}/health", timeout=10) as r:
+    with LOCAL.open(f"{BASE}/health", timeout=10) as r:
         model = json.load(r).get("loaded_model")
     if not model:
         sys.exit("qwen-bench: no model loaded. Run: qwen-serve start 4")
@@ -40,7 +42,7 @@ def run(model, prompt, max_tokens):
                                  data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     t0 = time.time(); ttft = None; n = 0
-    with urllib.request.urlopen(req, timeout=900) as resp:
+    with LOCAL.open(req, timeout=900) as resp:
         for raw in resp:
             line = raw.decode("utf-8", "replace").strip()
             if not line.startswith("data:"):

@@ -559,6 +559,33 @@ class TestBench(Sandbox):
         self.assertEqual({q["model"] for q in self.requests()}, {loaded})
 
 
+class TestProxy(Sandbox):
+    """A local prompt must not travel through a proxy from the user's environment."""
+
+    def proxied(self):
+        # A port nothing listens on: anything sent to the proxy fails.
+        url = f"http://127.0.0.1:{free_port()}"
+        return {"http_proxy": url, "HTTP_PROXY": url, "all_proxy": url}
+
+    def test_qq_talks_to_the_server_directly(self):
+        self.serve(self.model(f"{QWEN4}-4bit"))
+        r = self.run_script("qq", "hello", env=self.proxied())
+        self.assertEqual((r.returncode, r.stdout), (0, "OFFLINE OK\n"), r.stderr)
+
+    def test_serve_and_offline_check_talk_to_the_server_directly(self):
+        self.model(f"{QWEN4}-4bit")
+        env = {**self.proxied(), "QWEN_LOAD_TIMEOUT": "20"}
+        started = self.run_script("qwen-serve", "start", "4", env=env)
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        r = self.run_script("qwen-offline-check", "4", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_bench_talks_to_the_server_directly(self):
+        self.serve(self.model(f"{QWEN4}-4bit"))
+        r = self.run_script("qwen-bench", "--json", env=self.proxied())
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class TestThink(Sandbox):
     def settings(self):
         cfg = self.home / ".qwen" / "settings.json"
@@ -603,6 +630,14 @@ class TestThink(Sandbox):
         r = self.run_script("qwen-think", "off")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.kwargs(cfg), {"enable_thinking": False})
+
+    def test_a_host_that_only_looks_local_is_left_alone(self):
+        for url in ("https://localhost.gateway.example.com/v1", "https://api.example.com/v1?via=localhost",
+                    "http://127.0.0.10:8080/v1"):
+            text = json.dumps({"modelProviders": {"openai": [{"name": "far", "baseUrl": url}]}})
+            cfg = self.config(text)
+            self.assert_plain_failure(self.run_script("qwen-think", "off"), "no local provider")
+            self.assertEqual(cfg.read_text(), text, url)
 
     def test_a_read_only_settings_file_is_left_alone(self):
         cfg = self.settings()

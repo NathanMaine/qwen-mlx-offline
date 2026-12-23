@@ -21,14 +21,18 @@ CFG="$HOME/.qwen/settings.json"
 edit() {
   python3 - "$CFG" "$1" <<'PY'
 import json, os, shutil, sys, tempfile
+from urllib.parse import urlsplit
 
 cfg, mode = sys.argv[1], sys.argv[2]
 try:
     with open(cfg) as fh:
         settings = json.load(fh)
     providers = settings.get("modelProviders", {}).get("openai", [])
+    # Compare the host itself: "localhost.example.com" is somebody else's server.
+    def host(url):
+        return urlsplit(url if "://" in url else "//" + url).hostname
     local = [p for p in providers
-             if any(h in p.get("baseUrl", "") for h in ("127.0.0.1", "localhost"))]
+             if host(p.get("baseUrl") or "") in ("127.0.0.1", "localhost", "::1")]
 except FileNotFoundError:
     sys.exit(f"qwen: {cfg} does not exist. Set up Qwen Code first (docs/CONFIGURATION.md)")
 except (OSError, ValueError, AttributeError) as e:

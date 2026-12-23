@@ -19,12 +19,15 @@ import urllib.request
 
 PORT = os.environ.get("QWEN_PORT", "8080")
 BASE = f"http://127.0.0.1:{PORT}"
+# The server is on this machine. A proxy taken from the environment or the
+# system settings would carry the prompt off it.
+LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def loaded_model():
     """The model the server holds. None if it is down or has nothing loaded."""
     try:
-        with urllib.request.urlopen(f"{BASE}/health", timeout=5) as r:
+        with LOCAL.open(f"{BASE}/health", timeout=5) as r:
             return json.load(r).get("loaded_model")
     except (urllib.error.URLError, OSError, ValueError):
         return None
@@ -75,7 +78,7 @@ def stream(model: str, messages, think: bool, max_tokens: int, effort: str = "lo
     finish = failure = None
     done = False
     try:
-        with urllib.request.urlopen(req) as resp:
+        with LOCAL.open(req) as resp:
             for raw in resp:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):

@@ -1,0 +1,122 @@
+Captured by scripts/demo/run_demo_capture.py. Stand-in model: Qwen3-0.6B-4bit, not Qwen4.
+
+## Start the server once
+
+demo@platform:/workspace$ export QWEN_PORT=51792 QWEN_MODEL=~/models/Qwen3-0.6B-4bit
+demo@platform:/workspace$ qwen-serve start
+qwen: loading Qwen3-0.6B-4bit .. ready on :51792
+demo@platform:/workspace$ qwen-serve status
+qwen: serving on :51792 (model ~/models/Qwen3-0.6B-4bit)
+qwen: 0.7 GB resident
+demo@platform:/workspace$ curl -s "http://127.0.0.1:$QWEN_PORT/health" | python3 -m json.tool | head -n 6
+{
+    "status": "healthy",
+    "loaded_model": "~/models/Qwen3-0.6B-4bit",
+    "model_ready": true,
+    "preload_in_progress": false,
+    "preload_failures": {},
+
+## Ask from the terminal
+
+demo@platform:/workspace$ qq "What is the capital of France? Answer in one short sentence."
+The capital of France is Paris.
+demo@platform:/workspace$ qq "What color is a clear daytime sky? Answer in one word."
+The sky is clear, so the answer is: **Blue**.
+demo@platform:/workspace$ qq "Write a git commit message for: fix typo in README. Reply with the message only."
+Fix typo in README file.
+
+## Pipe a file into a question
+
+demo@platform:/workspace$ cat error.log
+2026-12-01T09:14:02Z api.acme.example worker[214]: start job=sync-reports user=alex.rivera@acme.example
+2026-12-01T09:14:03Z api.acme.example worker[214]: ERROR connect to db.acme.example port 5432 refused
+2026-12-01T09:14:03Z api.acme.example worker[214]: retry 1 of 3 in 5s
+demo@platform:/workspace$ qq "Which port was refused? Answer with the number only." < error.log
+5432
+
+## Control reasoning
+
+demo@platform:/workspace$ qwen-think status
+  Local Qwen (demo)
+     reasoning: OFF
+demo@platform:/workspace$ qwen-think low
+  reasoning ON (effort=low) on 1 local provider(s)
+  restart Qwen Code to pick it up
+demo@platform:/workspace$ qq --think "What is 6 times 7? Reply with the number only."
+[thinking] 
+Okay, so I need to figure out what 6 times 7 is. Let me start by recalling the multiplication principle. When you multiply two numbers, you're essentially adding the second number to the first number a certain number of times. For example, 6 multiplied by 7 would be like 6 + 6 + 6 + 6 + 6 + 6 + 6 + 6 + 6. Wait, that's 6 added to itself 7 times? No, hold on. Wait, 6 multiplied by 7 is like 6 + 6 + 6 + 6 + 6 + 6 + 6. That's 7 times 6, right? So 7 times 6 is 42. So 6 multiplied by 7 is 42. Let me check with another method. 6 times 7 is the same as 7 times 6, which is 42. So the answer should be 42. But wait, maybe I should verify this with another way. Let's think about the standard multiplication algorithm. 6 times 7 is 42. Yes, that's correct. So the final answer is 42.
+
+
+6 multiplied by 7 is 42. 
+
+**Answer:** 42
+
+## Check the offline claim
+
+demo@platform:/workspace$ qwen-offline-check 4
+Network (informational: the point is that it does not matter)
+  online; this is the weaker version of the test
+Weights resolve locally
+  ✓ Qwen3-0.6B-4bit
+Stack imports with the hub disabled
+  ✓ mlx 0.33.0, mlx-vlm 0.8.6
+Running server
+  ✓ server process has HF_HUB_OFFLINE=1
+  ✓ holds Qwen3-0.6B-4bit
+Local generation
+  ✓ generated a reply from a server with the Hub disabled
+
+OFFLINE CHECK PASSED: no network required
+
+## Failures are loud and safe
+
+demo@platform:/workspace$ qq -m 4 "Count from one to thirty."
+From one to thirty
+qwen: answer cut off at 4 tokens (raise -m)
+demo@platform:/workspace$ QWEN_MODEL= qwen-serve start 8
+qwen: model not found at ~/models/Qwen4-35B-A3B-8bit
+[exit 1]
+demo@platform:/workspace$ qwen-serve status
+qwen: serving on :51792 (model ~/models/Qwen3-0.6B-4bit)
+qwen: 0.6 GB resident
+demo@platform:/workspace$ QWEN_PORT=51793 qwen-serve start
+qwen: port 51793 is in use by another program (pid 6799). Set QWEN_PORT.
+[exit 1]
+demo@platform:/workspace$ qwen-think medium
+qwen: Qwen4-35B-A3B does not accept effort 'medium' (use: low high xhigh)
+[exit 2]
+demo@platform:/workspace$ HOME=~/cloud-only qwen-think off
+qwen: no local provider in ~/cloud-only/.qwen/settings.json, so nothing was changed (docs/CONFIGURATION.md)
+[exit 1]
+demo@platform:/workspace$ qwen-preflight 4
+Machine
+  ✓ Apple M3 Max
+  ✓ native arm64
+  ✓ 48 GB unified (Qwen4-35B-A3B 4-bit needs 48+)
+OS
+  ! macOS 26.5 (25F71) — 26.5.x and earlier panicked ~daily under sustained load (IOGPUMemory.cpp:550). See docs/STABILITY.md
+Runtime
+  ✓ venv ~/.venvs/mlx
+  ✓ mlx 0.33.0
+  ✓ mlx_vlm 0.8.6
+     (versions this repo measured are in VERSIONS.md)
+Weights
+  ✗ missing ~/models/Qwen4-35B-A3B-4bit
+Disk
+  ✓ 61 GB free
+
+preflight FAILED
+[exit 1]
+
+## Run the tests, then shut down
+
+demo@platform:/workspace$ (cd qwen-mlx-offline && python3 -m unittest discover -s tests 2>&1 | tail -n 4)
+----------------------------------------------------------------------
+Ran 112 tests in 102.120s
+
+OK
+demo@platform:/workspace$ qwen-serve stop
+qwen: stopped
+demo@platform:/workspace$ qwen-serve status
+qwen: not running
+[exit 1]
