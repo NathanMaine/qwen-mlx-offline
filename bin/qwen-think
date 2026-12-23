@@ -58,6 +58,8 @@ for p in local:
 # Write a copy and rename it over the original, so an interrupted run cannot
 # leave a half-written file. realpath keeps a symlinked settings file a symlink.
 target = os.path.realpath(cfg)
+if not os.access(target, os.W_OK):
+    sys.exit(f"qwen: {cfg} is read-only, so nothing was changed")
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".settings-")
 try:
     with os.fdopen(fd, "w") as fh:

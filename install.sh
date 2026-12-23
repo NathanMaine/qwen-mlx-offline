@@ -44,6 +44,7 @@ fi
 
 say "Creating venv at $VENV"
 python3 -m venv "$VENV"
+touch "$VENV/.qwen-mlx-offline"  # so a later run knows links into it are ours
 "$VENV/bin/python" -m pip install -q -U pip
 say "Installing mlx-vlm $MLX_VLM_VERSION for $QWEN_NAME (this pulls mlx)"
 # jinja2 renders the chat template. mlx-vlm 0.6.14 does not declare it, and
@@ -54,14 +55,20 @@ say "Linking commands into $BIN"
 mkdir -p "$BIN"
 
 # Put a command in $BIN without destroying anything this installer did not make:
-# only a missing name, a dangling link, or a link into one of our own folders
-# (this or an earlier clone or venv) is written.
+# only a missing name, a dangling link, or a link into this clone, an earlier
+# clone, or a venv this installer used is written.
 skipped=""
+ours() {  # DIR a link in $BIN points into
+  [ "$1" = "$HERE/bin" ] && return 0
+  { [ -e "$1/qwen-serve" ] && [ -e "$1/qwen-preflight" ]; } && return 0  # earlier clone
+  [ "$1" = "$VENV/bin" ] && return 0
+  [ "$1" = "$HOME/.venvs/mlx/bin" ] && return 0  # default venv of earlier releases
+  [ -e "$1/../.qwen-mlx-offline" ]
+}
 link() {
-  local target=$1 dest="$BIN/$(basename "$1")" old
+  local target=$1 dest="$BIN/$(basename "$1")"
   if [ -L "$dest" ] && [ -e "$dest" ]; then
-    old=$(dirname "$(readlink "$dest")")
-    [ -e "$old/qwen-env" ] || [ -e "$old/mlx_vlm.server" ] || { skipped="$skipped $dest"; return 0; }
+    ours "$(dirname "$(readlink "$dest")")" || { skipped="$skipped $dest"; return 0; }
   elif [ -e "$dest" ]; then
     skipped="$skipped $dest"; return 0
   fi

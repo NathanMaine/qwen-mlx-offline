@@ -242,7 +242,7 @@ class TestQq(Sandbox):
         self.serve(self.model(f"{QWEN4}-4bit"), STUB_STREAM_ERROR="1")
         r = subprocess.run(["qq", "-i"], env=self.env, input="one\ntwo\nexit\n",
                            capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(r.returncode, 0, "piped turns failed, so the script must know")
         self.assertEqual(r.stderr.count("out of memory"), 2)
         self.assertEqual(len(self.requests()[-1]["messages"]), 1, "a failed turn is not kept")
 
@@ -604,6 +604,14 @@ class TestThink(Sandbox):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.kwargs(cfg), {"enable_thinking": False})
 
+    def test_a_read_only_settings_file_is_left_alone(self):
+        cfg = self.settings()
+        before = cfg.read_text()
+        cfg.chmod(0o400)
+        self.assert_plain_failure(self.run_script("qwen-think", "off"), "read-only")
+        self.assertEqual(cfg.read_text(), before)
+        self.assertEqual(self.run_script("qwen-think", "status").returncode, 0)
+
     def test_rewriting_keeps_the_link_and_permissions(self):
         real = self.tmp / "dotfiles-settings.json"
         cfg = self.settings()
@@ -695,10 +703,33 @@ chmod +x "$3"/bin/*
         self.assertIn(str(out / "vram"), printed)
         self.assertEqual((out / "qwen-serve").resolve(), BIN / "qwen-serve")
 
+    def test_your_own_runtime_links_are_not_replaced(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        mine = self.tmp / "other-env" / "bin" / "mlx_vlm.server"  # e.g. a pipx install
+        executable(mine, "other\n")
+        (out / "mlx_vlm.server").symlink_to(mine)
+        printed, _ = self.install()
+        self.assertEqual((out / "mlx_vlm.server").resolve(), mine)
+        self.assertIn(str(out / "mlx_vlm.server"), printed)
+
+    def test_runtime_links_from_an_earlier_install_are_updated(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        # The default venv, then an install into a different one, then a third.
+        (out / "mlx_vlm.server").symlink_to(self.home / ".venvs" / "mlx" / "bin" / "mlx_vlm.server")
+        self.install()
+        self.assertEqual((out / "mlx_vlm.server").resolve(), self.venv / "bin" / "mlx_vlm.server")
+        first = self.venv
+        self.install(QWEN_VENV=str(self.tmp / "venv2"))
+        self.assertNotEqual(first, self.tmp / "venv2")
+        self.assertEqual((out / "mlx_vlm.server").resolve(),
+                         self.tmp / "venv2" / "bin" / "mlx_vlm.server")
+
     def test_links_from_an_earlier_clone_are_updated(self):
         old = self.tmp / "old-clone" / "bin"
-        executable(old / "qwen-env", "")
-        executable(old / "qq", "old\n")
+        for name in ("qq", "qwen-serve", "qwen-preflight"):
+            executable(old / name, "old\n")
         (self.tmp / "out").mkdir()
         (self.tmp / "out" / "qq").symlink_to(old / "qq")
         self.install()

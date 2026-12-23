@@ -168,6 +168,7 @@ def main() -> None:
 
     if args.interactive:
         print("qwen: interactive (ctrl-d or 'exit' to quit)", file=sys.stderr)
+        failed = False
         while True:
             try:
                 user = input("\n> ").strip()
@@ -182,9 +183,13 @@ def main() -> None:
             answer, failure = stream(model, messages, args.think, args.max_tokens, args.effort)
             if failure:
                 print(f"qwen: {failure}", file=sys.stderr)
+                failed = True
                 messages.pop()  # keep the history the model actually answered
                 continue
             messages.append({"role": "assistant", "content": answer})
+        # Someone at a terminal saw the message. A script only sees the exit code.
+        if failed and not sys.stdin.isatty():
+            sys.exit(1)
         return
 
     parts = [" ".join(args.prompt)] if args.prompt else []

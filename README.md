@@ -33,7 +33,8 @@ as a controlled comparison.
 ### Install
 
 **Requires:** Apple Silicon Mac, macOS 26+, 48 GB unified memory for the 4-bit
-or 96 GB for the 8-bit.
+or 96 GB for the 8-bit, and Python 3.10 or newer. The `python3` that ships with
+macOS is 3.9; get a newer one from python.org or with `brew install python`.
 
 ```bash
 git clone https://github.com/NathanMaine/qwen-mlx-offline.git

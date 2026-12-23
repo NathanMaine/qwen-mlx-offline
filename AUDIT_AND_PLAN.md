@@ -40,10 +40,15 @@ Line numbers refer to `56310b9`.
 | G9 | P3 | Deferred | Error handling | `bin/qwen-serve` | Without a venv, the message is "server died" plus a log tail | Say to run `install.sh` | |
 | F8 | P2 | Deferred | Measurement | `bin/qwen-bench` | Counts stream chunks as tokens | Use the `usage` block | |
 | F12 | P3 | Deferred | Consistency | `bin/qwen-spark` | `QWEN_SPARK_HOST` does not set Qwen Code's URL | G5 warns; setting the URL needs a verified Qwen Code flag | |
+| G10 | P1 | COMPLETED | Fake green | `bin/qq` | Found by independent review of G1: a piped `qq -i` exited 0 when every answer failed | Exit 1 at end of input when stdin is not a terminal | `TestQq.test_interactive_chat_survives_a_failed_answer` |
+| G11 | P2 | COMPLETED | Data safety | `bin/qwen-think` | Review of G4: the atomic rename rewrote a settings file the user had made read-only | Refuse when the file is not writable | `TestThink.test_a_read_only_settings_file_is_left_alone` |
+| G12 | P1 | COMPLETED | Completion blocker | `install.sh` | Review of G3: links into a clone of the original release were taken for the user's own, so upgrading installed almost nothing and exited 0 | Recognise a clone by scripts every release has | `TestInstall.test_links_from_an_earlier_clone_are_updated`; real upgrade from `155ff6c` |
+| G13 | P3 | COMPLETED | Data safety | `install.sh` | Review of G3: a user's own `mlx_vlm.server` link was still replaced | Own only the venvs this installer used | `TestInstall.test_your_own_runtime_links_are_not_replaced`, `test_runtime_links_from_an_earlier_install_are_updated` |
 
 ## 4. Selected batch, backlog, open decisions
 
-**Selected:** G1 to G5. **Deferred:** G6 to G9, F8, F12.
+**Selected:** G1 to G5, all completed, none blocked. G10 to G13 came from an independent review of that
+work and were fixed the same way. **Deferred:** G6 to G9, F8, F12.
 
 **Open decisions (not changed):**
 
@@ -52,6 +57,19 @@ Line numbers refer to `56310b9`.
 2. `qwen-think` changes every provider on `127.0.0.1` or `localhost`, on any port, so it can touch
    another local server's provider. Limiting it to `QWEN_PORT` would change what it does today.
 3. The first run's open decisions 1 to 3 and 5 still stand.
+
+## 5. Final state
+
+| Check | Baseline (`56310b9`) | Final |
+|---|---|---|
+| Automated tests | 57 pass, 0 fail | 79 pass, 0 fail |
+| `/bin/bash -n` on 19 shell files | 0 errors | 0 errors |
+| `ruff check` | 4 style findings | the same 4, none new |
+| Live, real `mlx_vlm.server` 0.8.6 and 0.6.14, 335 MB test model | | start, stop, `qq` complete, cut off and piped chat behave |
+| Install into a scratch HOME | stock Python: fails without naming Python | stock Python: says 3.10 is needed; 3.12: installs; upgrade from the original release updates the links |
+| Qwen Code with the launchers | not run | **not run** (not installed here) |
+
+The fixes for G10 to G13 have tests but no further review.
 
 ---
 
