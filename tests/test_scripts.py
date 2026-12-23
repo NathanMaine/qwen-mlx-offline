@@ -215,6 +215,28 @@ class TestServe(Sandbox):
         self.assertEqual(launch["model"], expected)
         self.assertIn(draft, launch["argv"])
 
+    def test_qwen4_without_a_quant_loads_the_4bit(self):
+        # The Qwen4 8-bit is 60 GB. A bare start (which is what qq does) must not pick it.
+        expected = self.model(f"{QWEN4}-4bit")
+        self.model(f"{QWEN4}-8bit")
+        r = self.run_script("qwen-serve", "start")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.launches()[-1]["model"], expected)
+
+    def test_qwen38_without_a_quant_still_loads_the_8bit(self):
+        self.model(f"{QWEN38}-4bit")
+        expected = self.model(f"{QWEN38}-8bit")
+        r = self.run_script("qwen-serve", "start", env={"QWEN_GEN": "3.8"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.launches()[-1]["model"], expected)
+
+    def test_checks_default_to_the_same_quant_as_serve(self):
+        self.model(f"{QWEN4}-4bit")
+        self.run_script("qwen-serve", "start")
+        for script in ("qwen-preflight", "qwen-offline-check"):
+            r = self.run_script(script)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_unknown_generation_is_refused(self):
         r = self.run_script("qwen-serve", "start", "4", env={"QWEN_GEN": "5"})
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)

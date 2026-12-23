@@ -14,6 +14,7 @@ case "$QWEN_GEN" in
     QWEN_NAME="Qwen4-35B-A3B"
     # No separate MLX drafter for Qwen4. See docs/QWEN4-BENCHMARKS.md, Mac status.
     QWEN_DEFAULT_DRAFT=""
+    QWEN_DEFAULT_QUANT=4   # the 8-bit is 60 GB
     QWEN_RAM_4=48; QWEN_RAM_8=96
     QWEN_DISK_4=35; QWEN_DISK_8=62
     QWEN_EFFORTS="low high xhigh"
@@ -21,6 +22,7 @@ case "$QWEN_GEN" in
   3.8)
     QWEN_NAME="Qwen3.8-27B"
     QWEN_DEFAULT_DRAFT="$QWEN_MODEL_ROOT/Qwen3.8-27B-MTP-4bit"
+    QWEN_DEFAULT_QUANT=8
     QWEN_RAM_4=32; QWEN_RAM_8=64
     QWEN_DISK_4=20; QWEN_DISK_8=30
     QWEN_EFFORTS="low medium xhigh"

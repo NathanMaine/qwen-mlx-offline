@@ -1,5 +1,64 @@
 # Pinned versions
 
+## Qwen4 (December 2026)
+
+### Mac runtime
+
+These are the versions the scripts were run against, **with a 335 MB stand-in
+model**. Real Qwen4 weights have not been loaded on a Mac by us.
+
+| Component | Version |
+|---|---|
+| mlx | 0.33.0 |
+| mlx-metal | 0.33.0 |
+| **mlx-vlm** | **0.8.6** (installed by `install.sh`) |
+| transformers | 5.27.1 |
+| huggingface_hub | 2.8.0 |
+| Jinja2 | 3.1.6 |
+| Python | 3.12.8 |
+
+`mlx-lm` is not installed by `mlx-vlm` 0.8.6.
+
+### Mac models
+
+| Build | Repo | Revision | Size |
+|---|---|---|---|
+| 4-bit | `mlx-community/Qwen4-35B-A3B-4bit` | `8f55c0174eea7d6ee46ccaefdc1b59b219800209` | 32.15 GB |
+| 8-bit | `mlx-community/Qwen4-35B-A3B-8bit` | `b53e4e4ca4baad8b669c019e3d84f5235bbc3f91` | 59.88 GB |
+
+Verified against the Hub API on 2026-12-23; sizes are the sum of
+`*.safetensors`.
+
+```bash
+hf download mlx-community/Qwen4-35B-A3B-4bit \
+  --revision 8f55c0174eea7d6ee46ccaefdc1b59b219800209 \
+  --local-dir ~/models/Qwen4-35B-A3B-4bit
+
+hf download mlx-community/Qwen4-35B-A3B-8bit \
+  --revision b53e4e4ca4baad8b669c019e3d84f5235bbc3f91 \
+  --local-dir ~/models/Qwen4-35B-A3B-8bit
+```
+
+### DGX Spark (behind every Qwen4 number)
+
+| Component | Version |
+|---|---|
+| DGX OS | 7.4.0 (OTA), Ubuntu 24.04.4, kernel 6.17.0-1029-nvidia |
+| GPU driver | 595.84 |
+| Docker | 29.1.3 |
+| Image | `vllm/vllm-openai:qwen4` @ `sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286` |
+| vLLM | `0.1.dev26393+gf247de72b` |
+| Model | `Qwen/Qwen4-35B-A3B-FP8` @ `4d35041fcd017a5608bd83bb65388757919d029c` |
+
+Serving flags: [spark/run-qwen4-35b-a3b-fp8.sh](spark/run-qwen4-35b-a3b-fp8.sh).
+Method: [docs/QWEN4-BENCHMARKS.md](docs/QWEN4-BENCHMARKS.md).
+
+---
+
+## Qwen3.8 (August 2026), the original record
+
+To install exactly this: `QWEN_GEN=3.8 ./install.sh`.
+
 Every number in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) was produced by exactly
 this combination. It is written down because two things in this stack move
 underneath you:

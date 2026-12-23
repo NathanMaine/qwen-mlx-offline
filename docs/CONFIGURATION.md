@@ -2,13 +2,32 @@
 
 Every script reads environment variables, so nothing needs editing.
 
+## Which model (added with Qwen4)
+
+| Variable | Default | What it does |
+|---|---|---|
+| `QWEN_GEN` | `4` | `4` is Qwen4-35B-A3B, `3.8` is Qwen3.8-27B. Anything else is refused |
+| `QWEN_MODEL_ROOT` | `~/models` | Where the model directories live |
+| `QWEN_VENV` | `~/.venvs/mlx` | The Python environment holding `mlx-vlm` |
+| `QWEN_LOAD_TIMEOUT` | `600` | Seconds `qwen-serve start` waits for the model to load |
+
+`QWEN_GEN` changes these defaults together:
+
+| | `4` | `3.8` |
+|---|---|---|
+| Quant when none is given | `4` | `8` |
+| Drafter | none | `Qwen3.8-27B-MTP-4bit` |
+| Memory asked for (4-bit / 8-bit) | 48 / 96 GB | 32 / 64 GB |
+| `--effort` levels | `low`, `high`, `xhigh` | `low`, `medium`, `xhigh` |
+| `mlx-vlm` installed by `install.sh` | 0.8.6 | 0.6.14 |
+
 ## Server
 
 | Variable | Default | What it does |
 |---|---|---|
-| `QWEN_QUANT` | `8` | Which quant `qwen-serve start` loads |
-| `QWEN_MODEL` | `~/models/Qwen3.8-27B-{QUANT}bit` | Target model path |
-| `QWEN_DRAFT_MODEL` | `~/models/Qwen3.8-27B-MTP-4bit` | MTP drafter |
+| `QWEN_QUANT` | `4` for Qwen4, `8` for 3.8 | Which quant `qwen-serve start` loads |
+| `QWEN_MODEL` | `$QWEN_MODEL_ROOT/<name>-{QUANT}bit` | Target model path |
+| `QWEN_DRAFT_MODEL` | none for Qwen4, `Qwen3.8-27B-MTP-4bit` for 3.8 | MTP drafter |
 | `QWEN_PORT` | `8080` | Listen port (loopback only) |
 | `QWEN_NO_MTP` | unset | Set to disable speculative decoding |
 | `QWEN_KV_SIZE` | `262144` | `--max-kv-size`, must exceed prompt + max_generation |
@@ -21,7 +40,7 @@ Every script reads environment variables, so nothing needs editing.
 |---|---|---|
 | `-i` | | Interactive multi-turn |
 | `--think` | off | Reasoning on; output goes to stderr so pipes stay clean |
-| `--effort` | `low` | `low`, `medium`, `xhigh`. See the warning below |
+| `--effort` | `low` | Qwen4: `low`, `high`, `xhigh`. Qwen3.8: `low`, `medium`, `xhigh` |
 | `-m N` | 4096, or 32768 with `--think` | Max tokens |
 | `-s TEXT` | | System prompt |
 
@@ -33,12 +52,20 @@ Every script reads environment variables, so nothing needs editing.
 |---|---|
 | `QWEN_SPARK_HOST` | `qwen-spark`, required, no default |
 | `QWEN_SPARK_PORT` | `qwen-spark`, default `8000` |
-| `QWEN_SPARK_MODEL` | `qwen-spark` |
+| `QWEN_SPARK_MODEL` | `qwen-spark`, default `qwen4-35b-a3b-fp8` |
 | `QWEN_CLOUD_MODEL` | `qwen-cloud` |
 
-## Reasoning effort: read this before turning it up
+## Reasoning effort on Qwen4
 
-`reasoning_effort` accepts `low`, `medium`, `xhigh` only. Anything else raises
+Levels are `low`, `high`, `xhigh`, or thinking off. `medium` is rejected. The
+model's own default is `high`; `qq` defaults to thinking off. On short questions
+`low` and `xhigh` took about the same time on the Spark (1.2 s and 1.3 s), and
+thinking off sometimes got easy-looking questions wrong. See
+[QWEN4-BENCHMARKS.md](QWEN4-BENCHMARKS.md#5-reasoning).
+
+## Reasoning effort on Qwen3.8: read this before turning it up
+
+On Qwen3.8, `reasoning_effort` accepts `low`, `medium`, `xhigh` only. Anything else raises
 an exception from the chat template.
 
 **The template defaults to `xhigh` whenever thinking is enabled.** Measured

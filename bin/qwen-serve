@@ -16,9 +16,9 @@ SELF="${BASH_SOURCE[0]}"
 . "$(cd "$(dirname "$SELF")" && pwd)/qwen-env"
 
 # Quant selection: `qwen-serve start 4` or `start 8`, or QWEN_QUANT=4.
-# Default 8-bit (QWEN_QUANT=4 to change). 4-bit is the smaller, faster build and
-# the only one that fits under 96 GB on Qwen4.
-QUANT="${QWEN_QUANT:-8}"
+# With neither, Qwen4 loads 4-bit (the only build that fits under 96 GB) and
+# Qwen3.8 loads 8-bit, as it did before.
+QUANT="${QWEN_QUANT:-$QWEN_DEFAULT_QUANT}"
 case "${2:-}" in 4|8) QUANT="$2" ;; esac
 
 MODEL="${QWEN_MODEL:-$(qwen_model_path "$QUANT")}"

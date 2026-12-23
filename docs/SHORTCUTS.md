@@ -1,5 +1,11 @@
 # The shortcuts
 
+> **Qwen4 update.** The commands now run Qwen4-35B-A3B unless `QWEN_GEN=3.8` is
+> set. What changes: a bare `qwen-serve start` loads the 4-bit; `--effort` and
+> `qwen-think` take `low`, `high`, `xhigh`; there is no separate drafter; and
+> `qwen-spark` asks for `qwen4-35b-a3b-fp8` ([SPARK.md](SPARK.md)). The speeds,
+> sizes and timings below were measured with Qwen3.8.
+
 Running a local model well is mostly a question of friction. A 27B model that
 takes three commands and a remembered flag to start is a model you stop
 reaching for. These exist so the answer to "should I just ask the local one?"
@@ -29,7 +35,7 @@ Output streams as it generates, so you start reading before it finishes.
 |---|---|
 | `-i` | Interactive multi-turn |
 | `--think` | Reasoning on. Goes to **stderr**, so pipes stay clean |
-| `--effort low\|medium\|xhigh` | How hard to think, default `low` |
+| `--effort low\|high\|xhigh` | How hard to think, default `low` (Qwen3.8: `low\|medium\|xhigh`) |
 | `-m N` | Max tokens |
 | `-s TEXT` | System prompt |
 
@@ -111,7 +117,7 @@ the riskiest moment. See [STABILITY.md](STABILITY.md).
 ```bash
 qwen-think off        # fast, no thinking
 qwen-think on         # thinking at low effort
-qwen-think low|medium|xhigh
+qwen-think low|high|xhigh        # Qwen3.8: low|medium|xhigh
 qwen-think status
 ```
 

@@ -10,7 +10,7 @@ SELF="${BASH_SOURCE[0]}"
 [ -L "$SELF" ] && SELF="$(readlink "$SELF")"
 . "$(cd "$(dirname "$SELF")" && pwd)/qwen-env"
 
-QUANT="${1:-${QWEN_QUANT:-8}}"
+QUANT="${1:-${QWEN_QUANT:-$QWEN_DEFAULT_QUANT}}"
 VENV="$QWEN_VENV"
 
 fail=0
