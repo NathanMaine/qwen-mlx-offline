@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Qwen Code against the LOCAL 8-bit model. Nothing leaves this laptop.
-#   ~29 tok/s, 28 GB resident. Near-lossless vs bf16, the quality choice.
+#   The quality choice. Needs far more memory than 4-bit: docs/CONFIGURATION.md.
 # Extra args pass through, e.g. qwen-local-8 -p "review this".
 set -euo pipefail
 
-MODEL="$HOME/models/Qwen3.8-27B-8bit"
+# Shared settings. install.sh symlinks these scripts, so follow the link first.
+SELF="${BASH_SOURCE[0]}"
+[ -L "$SELF" ] && SELF="$(readlink "$SELF")"
+. "$(cd "$(dirname "$SELF")" && pwd)/qwen-env"
+
+MODEL="$(qwen_model_path 8)"
 [ -d "$MODEL" ] || { echo "qwen: 8-bit model not found at $MODEL" >&2; exit 1; }
 
 # Swaps the server to 8-bit if it is currently holding a different quant.
 qwen-serve start 8
 
-printf '\033[32m● LOCAL 8-bit\033[0m  ~29 tok/s, 28 GB  (127.0.0.1:8080, offline)\n\n'
+printf '\033[32m● LOCAL 8-bit\033[0m  %s  (127.0.0.1:%s, offline)\n\n' "$QWEN_NAME" "$QWEN_PORT"
 exec qwen -m "$MODEL" "$@"

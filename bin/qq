@@ -17,27 +17,38 @@ import urllib.error
 import urllib.request
 
 PORT = os.environ.get("QWEN_PORT", "8080")
-MODEL = os.environ.get("QWEN_MODEL", os.path.expanduser("~/models/Qwen3.8-27B-8bit"))
 BASE = f"http://127.0.0.1:{PORT}"
 
 
-def server_up() -> bool:
+def loaded_model():
+    """The model the server holds. None if it is down or has nothing loaded."""
     try:
-        urllib.request.urlopen(f"{BASE}/v1/models", timeout=2)
-        return True
-    except (urllib.error.URLError, OSError):
-        return False
+        with urllib.request.urlopen(f"{BASE}/health", timeout=5) as r:
+            return json.load(r).get("loaded_model")
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
 
 
-def ensure_server() -> None:
-    if server_up():
-        return
-    print("qwen: server not running, starting it...", file=sys.stderr)
+def ensure_server() -> str:
+    """Return the model to ask for. Asking for any other one would swap it in."""
+    current = loaded_model()
+    if current:
+        return os.environ.get("QWEN_MODEL") or current
+    print("qwen: no model loaded, starting the server...", file=sys.stderr)
     if subprocess.call(["qwen-serve", "start"], stdout=sys.stderr) != 0:
         sys.exit(1)
+    current = os.environ.get("QWEN_MODEL") or loaded_model()
+    if not current:
+        sys.exit("qwen: the server reports no loaded model")
+    return current
 
 
-def stream(messages, think: bool, max_tokens: int, effort: str = "low") -> str:
+def efforts_for(model: str):
+    """Reasoning effort levels the loaded generation's chat template accepts."""
+    return ("low", "medium", "xhigh") if "Qwen3.8" in model else ("low", "high", "xhigh")
+
+
+def stream(model: str, messages, think: bool, max_tokens: int, effort: str = "low") -> str:
     """POST a chat completion and stream deltas to stdout. Returns answer text.
 
     Reasoning tokens go to stderr so piping stdout stays clean.
@@ -46,7 +57,7 @@ def stream(messages, think: bool, max_tokens: int, effort: str = "low") -> str:
     if think:
         kwargs["reasoning_effort"] = effort
     payload = {
-        "model": MODEL,
+        "model": model,
         "messages": messages,
         "max_tokens": max_tokens,
         "stream": True,
@@ -96,9 +107,9 @@ def main() -> None:
     p.add_argument("prompt", nargs="*", help="the prompt; omit to read stdin only")
     p.add_argument("-i", "--interactive", action="store_true", help="multi-turn chat")
     p.add_argument("--think", action="store_true", help="enable thinking mode")
-    p.add_argument("--effort", choices=("low", "medium", "xhigh"), default="low",
-                   help="reasoning effort with --think (default: low; xhigh can "
-                        "burn many thousands of tokens before answering)")
+    p.add_argument("--effort", choices=("low", "medium", "high", "xhigh"), default="low",
+                   help="reasoning effort with --think (default: low). Qwen4 takes "
+                        "low/high/xhigh, Qwen3.8 takes low/medium/xhigh")
     p.add_argument("-m", "--max-tokens", type=int, default=None)
     p.add_argument("-s", "--system", help="system prompt")
     args = p.parse_args()
@@ -112,7 +123,10 @@ def main() -> None:
     if not args.prompt and sys.stdin.isatty():
         args.interactive = True
 
-    ensure_server()
+    model = ensure_server()
+    if args.think and args.effort not in efforts_for(model):
+        p.error(f"{os.path.basename(model)} does not accept --effort {args.effort} "
+                f"(use: {', '.join(efforts_for(model))})")
     messages = [{"role": "system", "content": args.system}] if args.system else []
 
     if args.interactive:
@@ -128,7 +142,8 @@ def main() -> None:
             if not user:
                 continue
             messages.append({"role": "user", "content": user})
-            messages.append({"role": "assistant", "content": stream(messages, args.think, args.max_tokens, args.effort)})
+            answer = stream(model, messages, args.think, args.max_tokens, args.effort)
+            messages.append({"role": "assistant", "content": answer})
         return
 
     parts = [" ".join(args.prompt)] if args.prompt else []
@@ -139,7 +154,7 @@ def main() -> None:
         p.error("no prompt given (pass text, pipe stdin, or use -i)")
 
     messages.append({"role": "user", "content": prompt})
-    stream(messages, args.think, args.max_tokens, args.effort)
+    stream(model, messages, args.think, args.max_tokens, args.effort)
 
 
 if __name__ == "__main__":
@@ -147,3 +162,8 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         sys.exit(130)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"qwen: server refused the request (HTTP {e.code}): "
+                 f"{e.read().decode('utf-8', 'replace')[:300]}")
+    except urllib.error.URLError as e:
+        sys.exit(f"qwen: cannot reach {BASE}: {e.reason}")

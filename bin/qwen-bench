@@ -7,15 +7,20 @@ decode rate, and prefill rate, at short, medium and long prompts.
   qwen-bench            benchmark whatever quant is loaded
   qwen-bench --json     machine-readable
 """
-import json, statistics, sys, time, urllib.request
+import json, os, statistics, sys, time, urllib.request
 
-BASE = "http://127.0.0.1:8080"
+BASE = f"http://127.0.0.1:{os.environ.get('QWEN_PORT', '8080')}"
 GB = 1024**3
 
 
 def loaded_model():
-    with urllib.request.urlopen(f"{BASE}/v1/models", timeout=10) as r:
-        return json.load(r)["data"][0]["id"]
+    # /health names the loaded model. /v1/models can list other cached models
+    # first, and requesting one of those would evict what is loaded.
+    with urllib.request.urlopen(f"{BASE}/health", timeout=10) as r:
+        model = json.load(r).get("loaded_model")
+    if not model:
+        sys.exit("qwen-bench: no model loaded. Run: qwen-serve start 4")
+    return model
 
 
 def gpu_busy():

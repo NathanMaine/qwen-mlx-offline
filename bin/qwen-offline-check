@@ -12,10 +12,15 @@
 # Usage:  qwen-offline-check [4|8]
 set -uo pipefail
 
+# Shared settings. install.sh symlinks these scripts, so follow the link first.
+SELF="${BASH_SOURCE[0]}"
+[ -L "$SELF" ] && SELF="$(readlink "$SELF")"
+. "$(cd "$(dirname "$SELF")" && pwd)/qwen-env"
+
 QUANT="${1:-${QWEN_QUANT:-8}}"
-VENV="${QWEN_VENV:-$HOME/.venvs/mlx}"
-MODEL_ROOT="${QWEN_MODEL_ROOT:-$HOME/models}"
-PORT="${QWEN_PORT:-8080}"
+VENV="$QWEN_VENV"
+PORT="$QWEN_PORT"
+MODEL="${QWEN_MODEL:-$(qwen_model_path "$QUANT")}"
 
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
@@ -23,7 +28,7 @@ fail=0
 ok()  { printf '  \033[32m✓\033[0m %s\n' "$1"; }
 bad() { printf '  \033[31m✗\033[0m %s\n' "$1"; fail=1; }
 
-echo "Network (informational — the point is that it does not matter)"
+echo "Network (informational: the point is that it does not matter)"
 if curl -s -m 3 -o /dev/null https://huggingface.co 2>/dev/null; then
   echo "  online; this is the weaker version of the test"
 else
@@ -31,37 +36,63 @@ else
 fi
 
 echo "Weights resolve locally"
-for p in "$MODEL_ROOT/Qwen3.8-27B-${QUANT}bit" "$MODEL_ROOT/Qwen3.8-27B-MTP-4bit"; do
+for p in "$MODEL" ${QWEN_DEFAULT_DRAFT:+"$QWEN_DEFAULT_DRAFT"}; do
   [ -f "$p/config.json" ] && ok "$(basename "$p")" || bad "missing $p"
 done
 
 echo "Stack imports with the hub disabled"
 if [ ! -x "$VENV/bin/python" ]; then
-  bad "no venv at $VENV — run install.sh"
+  bad "no venv at $VENV. Run install.sh"
 else
 "$VENV/bin/python" - <<'PY' || fail=1
-import os, sys
+import os
+from importlib import metadata
 assert os.environ.get("HF_HUB_OFFLINE") == "1", "HF_HUB_OFFLINE not set"
 import mlx, mlx_vlm
-print(f"  \033[32m✓\033[0m mlx {mlx.__version__}, mlx-vlm {mlx_vlm.__version__}")
+print(f"  \033[32m✓\033[0m mlx {metadata.version('mlx')}, mlx-vlm {metadata.version('mlx-vlm')}")
 PY
 fi
 
-echo "Local generation"
-if ! curl -s -m 5 "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1; then
-  bad "no server on 127.0.0.1:$PORT — qwen-serve start $QUANT, then re-run"
+# Exporting HF_HUB_OFFLINE here only affects this shell. What matters is the
+# environment of the process that does the generating.
+echo "Running server"
+pid=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)
+if [ -z "$pid" ]; then
+  bad "no server on 127.0.0.1:$PORT. Run: qwen-serve start $QUANT"
 else
-  RESP=$(curl -s -m 300 "http://127.0.0.1:$PORT/v1/chat/completions" \
-    -H 'Content-Type: application/json' \
-    -d '{"messages":[{"role":"user","content":"Reply with exactly: OFFLINE OK"}],
-         "max_tokens":600,"chat_template_kwargs":{"enable_thinking":false}}' 2>/dev/null)
-  if printf '%s' "$RESP" | grep -q "OFFLINE OK"; then
-    ok "generated with HF_HUB_OFFLINE=1"
+  if ps eww -p "$pid" | grep -q 'HF_HUB_OFFLINE=1'; then
+    ok "server process has HF_HUB_OFFLINE=1"
   else
-    bad "generation failed: $(printf '%s' "$RESP" | head -c 200)"
+    bad "server was not started offline (no HF_HUB_OFFLINE=1). Run: qwen-stop && qwen-serve start $QUANT"
+  fi
+  loaded=$(qwen_loaded_model)
+  if [ "$loaded" = "$MODEL" ]; then
+    ok "holds $(basename "$MODEL")"
+  else
+    bad "server holds '$(basename "${loaded:-nothing}")', not $(basename "$MODEL"). Run: qwen-serve start $QUANT"
+  fi
+fi
+
+echo "Local generation"
+# Only an HTTP 200 whose reply text contains the phrase counts. An error body
+# echoes the prompt, so matching the raw response would pass on a rejection.
+if [ $fail -ne 0 ]; then
+  bad "skipped: fix the failures above first"
+else
+  body=$(printf '{"model":"%s","messages":[{"role":"user","content":"Reply with exactly: OFFLINE OK"}],"max_tokens":600,"chat_template_kwargs":{"enable_thinking":false}}' "$MODEL")
+  raw=$(curl -s -m 300 -w '\n%{http_code}' "http://127.0.0.1:$PORT/v1/chat/completions" \
+    -H 'Content-Type: application/json' -d "$body" 2>/dev/null)
+  code=${raw##*$'\n'}
+  reply=$(printf '%s' "${raw%$'\n'*}" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin)["choices"][0]["message"]["content"] or "")
+except Exception: pass')
+  if [ "$code" = 200 ] && printf '%s' "$reply" | grep -q "OFFLINE OK"; then
+    ok "generated a reply from a server with the Hub disabled"
+  else
+    bad "generation failed: HTTP $code $(printf '%s' "${raw%$'\n'*}" | head -c 200)"
   fi
 fi
 
 echo
-if [ $fail -eq 0 ]; then echo "OFFLINE CHECK PASSED — no network required"
+if [ $fail -eq 0 ]; then echo "OFFLINE CHECK PASSED: no network required"
 else echo "OFFLINE CHECK FAILED"; exit 1; fi

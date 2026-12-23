@@ -1,0 +1,42 @@
+# Shared settings for the qwen-* scripts. Sourced, never run.
+#
+# QWEN_GEN picks the model generation:
+#   4    Qwen4-35B-A3B  (default)
+#   3.8  Qwen3.8-27B    (the original release; its measurements are in docs/)
+
+QWEN_GEN="${QWEN_GEN:-4}"
+QWEN_MODEL_ROOT="${QWEN_MODEL_ROOT:-$HOME/models}"
+QWEN_VENV="${QWEN_VENV:-$HOME/.venvs/mlx}"
+QWEN_PORT="${QWEN_PORT:-8080}"
+
+case "$QWEN_GEN" in
+  4)
+    QWEN_NAME="Qwen4-35B-A3B"
+    # No separate MLX drafter for Qwen4. See docs/QWEN4-BENCHMARKS.md, Mac status.
+    QWEN_DEFAULT_DRAFT=""
+    QWEN_RAM_4=48; QWEN_RAM_8=96
+    QWEN_DISK_4=35; QWEN_DISK_8=62
+    QWEN_EFFORTS="low high xhigh"
+    ;;
+  3.8)
+    QWEN_NAME="Qwen3.8-27B"
+    QWEN_DEFAULT_DRAFT="$QWEN_MODEL_ROOT/Qwen3.8-27B-MTP-4bit"
+    QWEN_RAM_4=32; QWEN_RAM_8=64
+    QWEN_DISK_4=20; QWEN_DISK_8=30
+    QWEN_EFFORTS="low medium xhigh"
+    ;;
+  *)
+    echo "qwen: unknown QWEN_GEN '$QWEN_GEN' (expected 4 or 3.8)" >&2
+    exit 2
+    ;;
+esac
+
+qwen_model_path() { printf '%s/%s-%sbit' "$QWEN_MODEL_ROOT" "$QWEN_NAME" "$1"; }
+
+# The model the running server holds, empty if none. /health names the loaded
+# one; /v1/models may also list every other model in the Hugging Face cache.
+qwen_health() { curl -sf -m 5 "http://127.0.0.1:$QWEN_PORT/health" 2>/dev/null; }
+
+qwen_loaded_model() {
+  qwen_health | sed -n 's/.*"loaded_model"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+}
