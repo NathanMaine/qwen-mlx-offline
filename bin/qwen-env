@@ -39,7 +39,8 @@ qwen_model_path() { printf '%s/%s-%sbit' "$QWEN_MODEL_ROOT" "$QWEN_NAME" "$1"; }
 
 # The model the running server holds, empty if none. /health names the loaded
 # one; /v1/models may also list every other model in the Hugging Face cache.
-qwen_health() { curl -sf -m 5 "http://127.0.0.1:$QWEN_PORT/health" 2>/dev/null; }
+# --noproxy: an http_proxy in the environment must not see local traffic.
+qwen_health() { curl --noproxy '*' -sf -m 5 "http://127.0.0.1:$QWEN_PORT/health" 2>/dev/null; }
 
 # True only for an MLX model server. Anything else on the port is someone
 # else's program and is never signalled.

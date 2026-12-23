@@ -1,36 +1,161 @@
 # Qwen on a MacBook, Offline, All Day
 
+Run Qwen on an Apple Silicon Mac with no internet, no API key and no per-token
+bill. This repo is the commands around `mlx_vlm.server`: start a model once, ask
+it things from the terminal, point a coding agent at it, and check that it really
+works offline.
+
 ![A laptop running a local model in a beach chair, no network in sight](assets/hero.jpg)
 
-## Update 2 (December 2026): Qwen4
+## See it run
 
-The commands now run **Qwen4-35B-A3B** by default. Qwen3.8 still works
-(`QWEN_GEN=3.8`), and everything written about it is kept
-[below](#the-original-release-qwen38-27b-august-2026), unchanged.
+![Terminal walkthrough: start the server, ask questions, pipe a log file, control reasoning, check offline use, hit the guardrails, run the tests and stop](docs/demo/gifs/01-hero-walkthrough.gif)
 
-**Read this first.** We have measured Qwen4 on a DGX Spark, **not on a Mac**.
-The Mac scripts were run end to end against the current `mlx_vlm` server with a
-small stand-in model. We have not loaded the real Qwen4 weights on a Mac.
+[The same walkthrough as an MP4](docs/demo/videos/01-hero-walkthrough.mp4).
 
-### What changed from 3.8
+**What you are looking at.** Each command ran for real against `mlx_vlm.server`,
+in a throwaway home folder. The model is **Qwen3-0.6B-4bit, a small stand-in, not
+Qwen4**, and the page that shows the output is a replay, so the typing speed says
+nothing about model speed. Long output is cut with a line that says how much was
+left out. `qwen-local-4`, `qwen-local-8`, `qwen-spark` and `qwen-cloud` are not
+shown, because they need Qwen Code, which was not installed for the recording.
+The full captured text is in [docs/demo/transcript.txt](docs/demo/transcript.txt).
 
-| | Qwen3.8-27B | Qwen4-35B-A3B |
-|---|---|---|
-| Design | dense, all 27B used per token | mixture of experts, 35B total, 3B active per token |
-| Native context | 262,144 | 1,048,576 |
-| 4-bit download | 16 GB | 32 GB |
-| 8-bit download | 29.5 GB | 60 GB |
-| Memory asked for, 4-bit / 8-bit | 32 / 64 GB | 48 / 96 GB (derived from file sizes, untested) |
-| Default quant | 8-bit | **4-bit** |
-| MTP drafter on Mac | separate 253 MB adapter | none in the plain build; not tested |
-| Reasoning levels | `low`, `medium`, `xhigh` | `low`, `high`, `xhigh`, or off |
-| `mlx-vlm` | 0.6.14 | 0.8.6 |
-| `qwen-spark` target, decode | 3.8-27B NVFP4, 22.3 t/s | 4-35B-A3B FP8, about 41 t/s |
+## What's new
 
-The two Spark figures came from different scripts, so read them as history, not
-as a controlled comparison.
+- **Qwen4-35B-A3B is the default.** Qwen3.8 still works with `QWEN_GEN=3.8`.
+  Details and Spark measurements are in [Update 2](#update-2-december-2026-qwen4).
+- **Failures say so.** `qq` exits non-zero when no answer arrived and warns when
+  one was cut off. `qwen-think` refuses when there is no local provider.
+- **Other people's things are left alone.** A program on the port that is not a
+  model server is refused, not killed, and `install.sh` does not replace files it
+  did not make. `qwen-stop` is wider: it stops every `mlx_vlm.server` on the
+  machine, on any port.
+- **Launchers check their banner.** `qwen-local-4`, `qwen-local-8` and
+  `qwen-spark` warn when Qwen Code's settings do not back up where the banner says
+  prompts go.
+- **Local traffic stays local.** `qq` and the `qwen-*` commands no longer send
+  requests for `127.0.0.1` through a proxy set in your environment.
+- **A demo you can re-run.** One command regenerates the screenshots, GIFs and
+  video, and stops if private details or secrets are in the text it is about to
+  show.
 
-### Install
+The audit behind these changes, including what is still open, is in
+[docs/AUDIT.md](docs/AUDIT.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph mac["Your Mac"]
+        qq["qq"]
+        code["Qwen Code<br/>via qwen-local-4 or -8"]
+        serve["qwen-serve<br/>start, stop, status"]
+        server["mlx_vlm.server<br/>127.0.0.1, Hub disabled"]
+        weights[("Model folders<br/>in ~/models")]
+        check["qwen-offline-check"]
+    end
+    qq -- "chat request" --> server
+    qq -. "starts it if no model is loaded" .-> serve
+    code -- "chat request" --> server
+    serve -- "launches, watches, stops" --> server
+    weights -- "loaded once" --> server
+    check -- "asks for a reply" --> server
+```
+
+The model is loaded by one long-running server that listens on `127.0.0.1` and is
+started with the Hugging Face Hub disabled. `qq` and Qwen Code are clients of it,
+so the second question does not pay the load time again. Where Qwen Code actually
+sends requests is set in `~/.qwen/settings.json`, not by these scripts; see
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+Two launchers point elsewhere on purpose: `qwen-spark` sends prompts to a vLLM
+server on your LAN ([docs/SPARK.md](docs/SPARK.md)), and `qwen-cloud` sends them
+to a hosted API.
+
+The server's lifecycle:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Stopped
+    Stopped --> Loading: start
+    Loading --> Ready: model ready
+    Loading --> Stopped: failed, or stop
+    Ready --> Loading: start, new model
+    Ready --> Stopped: stop
+```
+
+- `start` with the model that is already being served does nothing.
+- `start` refuses if a program that is not a model server holds the port.
+- A second `start` during a load waits for it, unless it asks for a different
+  model.
+- After `QWEN_LOAD_TIMEOUT` seconds `start` gives up with an error. The server
+  process is left running; `qwen-serve stop` ends it.
+- A model folder that does not exist is reported before anything running is
+  stopped. A half-finished download is only found out when it fails to load.
+- `stop` waits for the process to exit, so the memory is really free.
+
+## Walkthrough
+
+Screenshots from the same run, with the stand-in model.
+
+### 1. Start the server
+
+![qwen-serve start, status and the health endpoint](docs/demo/screenshots/01-startup.png)
+
+**In:** a model folder and a port. **Out:** a resident server and its health
+report. **Guarantee:** `start` returns success only once the model is usable.
+
+### 2. Ask from the terminal
+
+![Three one-shot questions answered by qq](docs/demo/screenshots/02-ask.png)
+
+**In:** a prompt. **Out:** the answer, streamed to stdout. **Guarantee:** exit
+code 0 means an answer arrived.
+
+### 3. Pipe a file in
+
+![A synthetic error log piped into qq](docs/demo/screenshots/03-pipe.png)
+
+**In:** a prompt plus anything on stdin, such as a log or a diff. **Out:** an
+answer about it. **Guarantee:** `qq` sends it to `127.0.0.1` directly, not
+through a proxy.
+
+### 4. Control reasoning
+
+![qwen-think status and low, then qq with thinking](docs/demo/screenshots/04-reasoning.png)
+
+**In:** an effort level. `qwen-think` sets it for Qwen Code, and `qq` has its own
+`--think` and `--effort` flags. **Out:** for `qq`, reasoning on stderr and the
+answer on stdout. **Guarantee:** `qwen-think` edits only providers whose host is
+`127.0.0.1`, `localhost` or `::1`.
+
+### 5. Check the offline claim
+
+![qwen-offline-check passing against the running server](docs/demo/gifs/02-offline-check.gif)
+
+**In:** the running server. **Out:** pass or fail. **Guarantee:** a pass needs a
+reply from a server started with the Hub disabled. The recording was made while
+online, and the check says so: turn Wi-Fi off for the real test.
+[Still image](docs/demo/screenshots/05-offline.png).
+
+### 6. Guardrails
+
+![A cut-off answer, missing weights, a busy port, a bad effort level, a cloud-only settings file and a failing preflight](docs/demo/gifs/03-guardrails.gif)
+
+**In:** requests that cannot be fully met. **Out:** a plain message. The cut-off
+answer exits 0 with a warning; the requests that could not be carried out exit
+non-zero. **Guarantee:** the running model keeps serving, and the program on the
+busy port is not touched. The preflight fails here because the Qwen4 weights are
+not downloaded in the demo. [Still image](docs/demo/screenshots/06-guardrails.png).
+
+### 7. Verify and shut down
+
+![The test suite passing, then the server stopping](docs/demo/screenshots/07-verify.png)
+
+**In:** the repo. **Out:** test results, then a stopped server.
+
+## Quickstart
 
 **Requires:** Apple Silicon Mac, macOS 26+, 48 GB unified memory for the 4-bit
 or 96 GB for the 8-bit, and Python 3.10 or newer. The `python3` that ships with
@@ -60,6 +185,88 @@ To keep the 3.8 setup exactly as it was measured, give it its own environment:
 QWEN_GEN=3.8 QWEN_VENV=~/.venvs/mlx38 ./install.sh
 export QWEN_GEN=3.8 QWEN_VENV=~/.venvs/mlx38
 ```
+
+## Configuration
+
+Everything is set with environment variables, so no script needs editing. The
+ones used most:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `QWEN_GEN` | `4` | `4` for Qwen4-35B-A3B, `3.8` for Qwen3.8-27B |
+| `QWEN_QUANT` | `4` for Qwen4, `8` for 3.8 | Which quant to load |
+| `QWEN_MODEL_ROOT` | `~/models` | Where the model folders live |
+| `QWEN_VENV` | `~/.venvs/mlx` | The environment holding `mlx-vlm` |
+| `QWEN_PORT` | `8080` | Local port |
+| `QWEN_LOAD_TIMEOUT` | `600` | Seconds to wait for a load |
+
+The full list is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+The scripts are tested against a stub server, so no model or download is needed.
+The demo run above reported 112 tests passing.
+
+## Re-run the demo
+
+Needs an Apple Silicon Mac, the environment `install.sh` creates, and ffmpeg
+(`brew install ffmpeg`).
+
+```bash
+python3 -m venv ~/.venvs/qwen-demo && . ~/.venvs/qwen-demo/bin/activate
+pip install playwright pillow && playwright install chromium
+python3 scripts/demo/run_demo_capture.py
+```
+
+It downloads the stand-in model (about 335 MB) into a temporary folder, runs
+every command, overwrites the media in [docs/demo/](docs/demo/), and removes its
+server and temporary files. It stops without copying anything if those media
+folders hold a file it did not make. Pass `--model DIR` to reuse a copy you already have. It does not
+read your settings or touch a server you are running.
+
+Before publishing anything, scan it:
+
+```bash
+python3 scripts/demo/leak_scan.py README.md docs scripts tests --diff main
+```
+
+The scan looks for this machine's user name, home path, host name and git
+identity, local folders, private network addresses, common key and token formats,
+and email addresses. It reads text, file names and file bytes, not the pixels
+inside pictures. Inside images and video it looks for fewer patterns than in
+text, and no pattern list catches every secret.
+
+## Update 2 (December 2026): Qwen4
+
+The commands now run **Qwen4-35B-A3B** by default. Qwen3.8 still works
+(`QWEN_GEN=3.8`), and everything written about it is kept
+[below](#the-original-release-qwen38-27b-august-2026), unchanged.
+
+**Read this first.** We have measured Qwen4 on a DGX Spark, **not on a Mac**.
+The Mac scripts were run end to end against the current `mlx_vlm` server with a
+small stand-in model. We have not loaded the real Qwen4 weights on a Mac.
+
+### What changed from 3.8
+
+| | Qwen3.8-27B | Qwen4-35B-A3B |
+|---|---|---|
+| Design | dense, all 27B used per token | mixture of experts, 35B total, 3B active per token |
+| Native context | 262,144 | 1,048,576 |
+| 4-bit download | 16 GB | 32 GB |
+| 8-bit download | 29.5 GB | 60 GB |
+| Memory asked for, 4-bit / 8-bit | 32 / 64 GB | 48 / 96 GB (derived from file sizes, untested) |
+| Default quant | 8-bit | **4-bit** |
+| MTP drafter on Mac | separate 253 MB adapter | none in the plain build; not tested |
+| Reasoning levels | `low`, `medium`, `xhigh` | `low`, `high`, `xhigh`, or off |
+| `mlx-vlm` | 0.6.14 | 0.8.6 |
+| `qwen-spark` target, decode | 3.8-27B NVFP4, 22.3 t/s | 4-35B-A3B FP8, about 41 t/s |
+
+The two Spark figures came from different scripts, so read them as history, not
+as a controlled comparison.
 
 ### Qwen4 on the DGX Spark
 
@@ -105,7 +312,7 @@ output twice.
 - `tests/` runs the scripts against a stub server:
   `python3 -m unittest discover -s tests`
 
-Details in [AUDIT_AND_PLAN.md](AUDIT_AND_PLAN.md).
+Details in [docs/AUDIT.md](docs/AUDIT.md).
 
 ---
 

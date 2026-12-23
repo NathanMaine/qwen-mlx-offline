@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>qwen-mlx-offline demo</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e;
+          --accent:#58a6ff; --green:#3fb950; --red:#ff7b72; --yellow:#d29922; --cyan:#56d4dd; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--text); width:1280px; min-height:720px;
+         font:16px/1.45 -apple-system, "Segoe UI", sans-serif; display:flex; flex-direction:column;
+         padding:18px 24px; gap:12px; }
+  body.animate { height:720px; overflow:hidden; }
+  header { display:flex; align-items:baseline; justify-content:space-between; }
+  h1 { font-size:24px; font-weight:600; }
+  .step { color:var(--muted); font-size:14px; }
+  .note { color:var(--muted); font-size:15px; }
+  .flow { display:flex; align-items:center; gap:10px; font-size:13px; }
+  .box { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px 12px; }
+  .box.on { border-color:var(--green); }
+  .arrow { color:var(--muted); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--muted); margin-right:6px; }
+  .on .dot { background:var(--green); }
+  .term { flex:1; min-height:0; background:var(--panel); border:1px solid var(--line); border-radius:10px;
+          padding:14px 18px; font:14px/1.5 "SF Mono", Menlo, Consolas, monospace; }
+  .animate .term { overflow:hidden; }
+  .row { white-space:pre-wrap; word-break:break-word; min-height:21px; }
+  .prompt { color:var(--accent); }
+  .cmd { font-weight:600; margin-top:8px; }
+  .exit { color:var(--yellow); font-size:12px; }
+  .bold { font-weight:700; } .dim { color:var(--muted); } .red { color:var(--red); }
+  .green { color:var(--green); } .yellow { color:var(--yellow); } .cyan { color:var(--cyan); }
+  footer { display:flex; justify-content:space-between; color:var(--muted); font-size:13px; }
+  .badge { border:1px solid var(--yellow); color:var(--yellow); border-radius:999px; padding:2px 12px; }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><span class="step" id="step"></span></header>
+<div class="note" id="note"></div>
+<div class="flow">
+  <span class="box">qq, qwen-* commands</span><span class="arrow">&rarr;</span>
+  <span class="box" id="server"><span class="dot"></span><span id="server-text"></span></span>
+  <span class="arrow">&rarr;</span><span class="box" id="model"></span>
+</div>
+<div class="term" id="term"></div>
+<footer><span class="badge" id="badge"></span><span>Replay of a captured run. Timing is not the model's speed.</span></footer>
+<script>
+const DATA = /*DATA*/null;
+let animate = false;
+const $ = id => document.getElementById(id);
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const PROMPT = "demo@platform:/workspace$ ";
+
+function setup(animated) {
+  animate = animated;
+  document.body.classList.toggle("animate", animated);
+  $("badge").textContent = "Stand-in model: " + DATA.model + ". Not Qwen4.";
+  $("model").textContent = DATA.model + " (stand-in)";
+}
+
+function row(cls) {
+  const el = document.createElement("div");
+  el.className = "row " + (cls || "");
+  $("term").appendChild(el);
+  return el;
+}
+
+const follow = () => { $("term").scrollTop = $("term").scrollHeight; };
+
+function server(state) {
+  $("server").classList.toggle("on", state === "serving");
+  $("server-text").textContent = "mlx_vlm.server 127.0.0.1:" + DATA.port + " (" + state + ")";
+}
+
+async function showScene(i) {
+  const scene = DATA.scenes[i];
+  $("title").textContent = scene.title;
+  $("note").textContent = scene.note;
+  $("step").textContent = "qwen-mlx-offline demo, scene " + (i + 1) + " of " + DATA.scenes.length;
+  $("term").replaceChildren();
+  server(i === 0 && animate ? "starting" : scene.state === "stopped" && !animate ? "stopped" : "serving");
+  if (animate) await pause(600);
+  for (const step of scene.steps) {
+    const line = row("cmd");
+    const prompt = document.createElement("span");
+    prompt.className = "prompt";
+    prompt.textContent = PROMPT;
+    const typed = document.createElement("span");
+    line.append(prompt, typed);
+    if (animate) {
+      for (let c = 0; c < step.cmd.length; c += 2) {
+        typed.textContent = step.cmd.slice(0, c + 2);
+        follow();
+        await pause(28);
+      }
+      await pause(400);
+    }
+    typed.textContent = step.cmd;
+    for (const html of step.lines) {
+      row().innerHTML = html;  // escaped by ansi_lines in run_demo_capture.py
+      if (animate) { follow(); await pause(55); }
+    }
+    if (step.code) row("exit").textContent = "[exit " + step.code + "]";
+    if (step.cmd === "qwen-serve start") server("serving");
+    if (step.cmd === "qwen-serve stop") server("stopped");
+    if (animate) { follow(); await pause(650); }
+  }
+}
+</script>
+</body>
+</html>

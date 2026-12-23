@@ -80,7 +80,7 @@ if [ $fail -ne 0 ]; then
   bad "skipped: fix the failures above first"
 else
   body=$(printf '{"model":"%s","messages":[{"role":"user","content":"Reply with exactly: OFFLINE OK"}],"max_tokens":600,"chat_template_kwargs":{"enable_thinking":false}}' "$MODEL")
-  raw=$(curl -s -m 300 -w '\n%{http_code}' "http://127.0.0.1:$PORT/v1/chat/completions" \
+  raw=$(curl --noproxy '*' -s -m 300 -w '\n%{http_code}' "http://127.0.0.1:$PORT/v1/chat/completions" \
     -H 'Content-Type: application/json' -d "$body" 2>/dev/null)
   code=${raw##*$'\n'}
   reply=$(printf '%s' "${raw%$'\n'*}" | python3 -c 'import json,sys
