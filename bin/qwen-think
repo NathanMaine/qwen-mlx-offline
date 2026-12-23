@@ -17,18 +17,67 @@ SELF="${BASH_SOURCE[0]}"
 
 CFG="$HOME/.qwen/settings.json"
 
-case "${1:-status}" in
-  status)
-    python3 - "$CFG" <<'PY'
-import json,sys
-s=json.load(open(sys.argv[1]))
-for p in s["modelProviders"]["openai"]:
-    if "127.0.0.1" in p.get("baseUrl",""):
-        kw=p.get("generationConfig",{}).get("extra_body",{}).get("chat_template_kwargs",{})
-        on=kw.get("enable_thinking")
-        print(f'  {p["name"]}\n     reasoning: {"ON  (effort=%s)"%kw.get("reasoning_effort","?") if on else "OFF"}')
+# One program for reading and writing, so both see the same providers.
+edit() {
+  python3 - "$CFG" "$1" <<'PY'
+import json, os, shutil, sys, tempfile
+
+cfg, mode = sys.argv[1], sys.argv[2]
+try:
+    with open(cfg) as fh:
+        settings = json.load(fh)
+    providers = settings.get("modelProviders", {}).get("openai", [])
+    local = [p for p in providers
+             if any(h in p.get("baseUrl", "") for h in ("127.0.0.1", "localhost"))]
+except FileNotFoundError:
+    sys.exit(f"qwen: {cfg} does not exist. Set up Qwen Code first (docs/CONFIGURATION.md)")
+except (OSError, ValueError, AttributeError) as e:
+    sys.exit(f"qwen: cannot read {cfg}: {e}")
+if not local:
+    sys.exit(f"qwen: no local provider in {cfg}, so nothing was changed (docs/CONFIGURATION.md)")
+
+if mode == "status":
+    for p in local:
+        kw = p.get("generationConfig", {}).get("extra_body", {}).get("chat_template_kwargs", {})
+        on = kw.get("enable_thinking")
+        state = "ON  (effort=%s)" % kw.get("reasoning_effort", "?") if on else "OFF"
+        print(f"  {p.get('name') or p.get('id')}\n     reasoning: {state}")
+    sys.exit()
+
+effort = "low" if mode == "on" else mode
+for p in local:
+    kw = (p.setdefault("generationConfig", {}).setdefault("extra_body", {})
+           .setdefault("chat_template_kwargs", {}))
+    if mode == "off":
+        kw["enable_thinking"] = False
+        kw.pop("reasoning_effort", None)
+    else:
+        kw["enable_thinking"] = True
+        kw["reasoning_effort"] = effort
+
+# Write a copy and rename it over the original, so an interrupted run cannot
+# leave a half-written file. realpath keeps a symlinked settings file a symlink.
+target = os.path.realpath(cfg)
+if not os.access(target, os.W_OK):
+    sys.exit(f"qwen: {cfg} is read-only, so nothing was changed")
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".settings-")
+try:
+    with os.fdopen(fd, "w") as fh:
+        json.dump(settings, fh, indent=2)
+        fh.write("\n")
+    shutil.copymode(target, tmp)
+    os.replace(tmp, target)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+state = "OFF" if mode == "off" else "ON (effort=%s)" % effort
+print(f"  reasoning {state} on {len(local)} local provider(s)")
+print("  restart Qwen Code to pick it up")
 PY
-    ;;
+}
+
+case "${1:-status}" in
+  status) edit status ;;
   on|off|low|medium|high|xhigh)
     case "$1" in
       on|off) ;;
@@ -37,23 +86,7 @@ PY
            *) echo "qwen: $QWEN_NAME does not accept effort '$1' (use: $QWEN_EFFORTS)" >&2; exit 2 ;;
          esac ;;
     esac
-    python3 - "$CFG" "$1" <<'PY'
-import json,sys
-cfg,mode=sys.argv[1],sys.argv[2]
-s=json.load(open(cfg)); n=0
-for p in s["modelProviders"]["openai"]:
-    if "127.0.0.1" not in p.get("baseUrl",""): continue
-    kw=p.setdefault("generationConfig",{}).setdefault("extra_body",{}).setdefault("chat_template_kwargs",{})
-    if mode=="off":
-        kw["enable_thinking"]=False; kw.pop("reasoning_effort",None)
-    else:
-        kw["enable_thinking"]=True
-        kw["reasoning_effort"]="low" if mode=="on" else mode
-    n+=1
-json.dump(s,open(cfg,"w"),indent=2); open(cfg,"a").write("\n")
-print(f'  reasoning {"OFF" if mode=="off" else "ON (effort=%s)"%kw["reasoning_effort"]} on {n} local provider(s)')
-print("  restart Qwen Code to pick it up")
-PY
+    edit "$1"
     ;;
   *) echo "usage: qwen-think [on|off|low|medium|high|xhigh|status]" >&2; exit 2 ;;
 esac

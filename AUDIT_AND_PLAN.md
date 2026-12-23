@@ -1,4 +1,79 @@
-# Audit and plan (2026-12-23)
+# Audit and plan, second run (2026-12-23)
+
+Audited at `main` commit `56310b9`, on branch `audit-run-2`. The first run's record is below, unchanged.
+
+## 1. Platform intent and definition of good completion
+
+As in the first run: a Mac user clones, installs, downloads weights, and gets a local model they can
+script, use as a coding agent, and prove works offline. This run sharpens four criteria.
+
+| Dimension | Falsifiable criterion |
+|---|---|
+| Core outcome | The README quickstart works on a Mac that has only what the README says it needs. Exit 0 from `qq` means a complete answer was printed |
+| Failure semantics | A command that changed nothing does not report success. A cut-off or empty answer says so. Installing never destroys a file it did not create |
+| Data and boundaries | A banner that says where code goes is backed by a check, or says it was not checked |
+| Operational verification | Each of the above has a test that fails without it |
+
+## 2. Baseline health (`main`)
+
+| Check | Result |
+|---|---|
+| `python3 -m unittest discover -s tests` | 57 pass, 0 fail |
+| `/bin/bash -n` on 19 shell files | 0 errors |
+| `ruff check` | 4 style findings |
+| Type checker, CI, `shellcheck` | not configured or not installed |
+
+## 3. Findings
+
+Line numbers refer to `56310b9`.
+
+| ID | Sev | Status | Category | Location | Gap / failure mode | Proposed fix | Verification |
+|---|---|---|---|---|---|---|---|
+| G1 | P1 | COMPLETED | Silent failure | `bin/qq:58-108`, `bin/qq:117` | Exit 0 with a blank line when reasoning uses the whole token budget; a cut-off answer or a dropped connection looks complete; `--effort` without `--think` is ignored silently | Report each on stderr; non-zero when there is no complete answer | `TestQq` (6 new tests); live on 0.8.6 and 0.6.14 |
+| G2 | P1 | COMPLETED | Completion blocker | `install.sh:50-57` | The README's next step is `hf download`, but `hf` is installed only inside the venv (was F13). With the stock macOS Python 3.9.6 the install ends in `No matching distribution found for mlx-vlm==0.8.6`, never naming Python | Link `hf` if none is on PATH; check for Python 3.10+ first | `TestInstall` hf and Python tests; real installs into a scratch HOME with stock and 3.12 Python |
+| G3 | P1 | COMPLETED | Data loss | `install.sh:55-62` | `ln -sf` replaces whatever is already at `~/.local/bin/qq`, `vram` and the rest, including a user's own file | Replace only links an earlier install made | `TestInstall.test_your_own_files_are_not_replaced`, `test_links_from_an_earlier_clone_are_updated`; real install |
+| G4 | P1 | COMPLETED | Silent no-op | `bin/qwen-think:24-57` | With no matching provider it prints "on 0 local provider(s)", asks for a restart and exits 0 (`on` then raises `NameError`); `localhost` never matches; a missing file is a traceback; the settings file is truncated before it is rewritten (was F11) | Refuse with a message, match `localhost`, write atomically | `TestThink` (4 new tests) |
+| G5 | P1 | COMPLETED | Data boundary | `bin/qwen-local-4:19`, `bin/qwen-local-8:18`, `bin/qwen-spark:19` | The banners say where prompts go, but Qwen Code takes the URL from its own settings, which these scripts never read. The Qwen4 default also changed the local model ids, so a provider set up for 3.8 no longer matches. What Qwen Code does with an unmatched id is **unknown** (not installed here) | Warn when no provider matches the model and address in the banner | `TestBanners` (4 tests), with a fake `qwen` |
+| G6 | P2 | Deferred | Parsed but ignored | `bin/qwen-serve:22` | `qwen-serve start 6` silently loads the default quant | Reject unknown values | |
+| G7 | P2 | Deferred | Recovery | `spark/run-qwen4-35b-a3b-fp8.sh:34` | Removes the running container before knowing the new one can start | Pull or inspect the image first | |
+| G8 | P2 | Deferred | Error handling | `bin/qwen-bench:12-25` | Traceback when no server is running | Plain message | |
+| G9 | P3 | Deferred | Error handling | `bin/qwen-serve` | Without a venv, the message is "server died" plus a log tail | Say to run `install.sh` | |
+| F8 | P2 | Deferred | Measurement | `bin/qwen-bench` | Counts stream chunks as tokens | Use the `usage` block | |
+| F12 | P3 | Deferred | Consistency | `bin/qwen-spark` | `QWEN_SPARK_HOST` does not set Qwen Code's URL | G5 warns; setting the URL needs a verified Qwen Code flag | |
+| G10 | P1 | COMPLETED | Fake green | `bin/qq` | Found by independent review of G1: a piped `qq -i` exited 0 when every answer failed | Exit 1 at end of input when stdin is not a terminal | `TestQq.test_interactive_chat_survives_a_failed_answer` |
+| G11 | P2 | COMPLETED | Data safety | `bin/qwen-think` | Review of G4: the atomic rename rewrote a settings file the user had made read-only | Refuse when the file is not writable | `TestThink.test_a_read_only_settings_file_is_left_alone` |
+| G12 | P1 | COMPLETED | Completion blocker | `install.sh` | Review of G3: links into a clone of the original release were taken for the user's own, so upgrading installed almost nothing and exited 0 | Recognise a clone by scripts every release has | `TestInstall.test_links_from_an_earlier_clone_are_updated`; real upgrade from `155ff6c` |
+| G13 | P3 | COMPLETED | Data safety | `install.sh` | Review of G3: a user's own `mlx_vlm.server` link was still replaced | Own only the venvs this installer used | `TestInstall.test_your_own_runtime_links_are_not_replaced`, `test_runtime_links_from_an_earlier_install_are_updated` |
+
+## 4. Selected batch, backlog, open decisions
+
+**Selected:** G1 to G5, all completed, none blocked. G10 to G13 came from an independent review of that
+work and were fixed the same way. **Deferred:** G6 to G9, F8, F12.
+
+**Open decisions (not changed):**
+
+1. Should the `qwen-local-*` and `qwen-spark` launchers refuse to start, not just warn, when no
+   provider matches? Refusing breaks setups that configure Qwen Code some other way.
+2. `qwen-think` changes every provider on `127.0.0.1` or `localhost`, on any port, so it can touch
+   another local server's provider. Limiting it to `QWEN_PORT` would change what it does today.
+3. The first run's open decisions 1 to 3 and 5 still stand.
+
+## 5. Final state
+
+| Check | Baseline (`56310b9`) | Final |
+|---|---|---|
+| Automated tests | 57 pass, 0 fail | 79 pass, 0 fail |
+| `/bin/bash -n` on 19 shell files | 0 errors | 0 errors |
+| `ruff check` | 4 style findings | the same 4, none new |
+| Live, real `mlx_vlm.server` 0.8.6 and 0.6.14, 335 MB test model | | start, stop, `qq` complete, cut off and piped chat behave |
+| Install into a scratch HOME | stock Python: fails without naming Python | stock Python: says 3.10 is needed; 3.12: installs; upgrade from the original release updates the links |
+| Qwen Code with the launchers | not run | **not run** (not installed here) |
+
+The fixes for G10 to G13 have tests but no further review.
+
+---
+
+# First run: the Qwen4 transition (2026-12-23)
 
 Audited at `main` commit `155ff6c`, on branch `qwen4-upgrade`. Alongside this audit the repo moves
 its default from Qwen3.8-27B to Qwen4-35B-A3B.

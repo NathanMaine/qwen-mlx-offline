@@ -13,6 +13,7 @@ Environment:
   STUB_HEALTH_DELAY  seconds each /health call takes
   STUB_FAIL_LOAD   report a failed preload
   STUB_STREAM_ERROR  stream an error event under HTTP 200
+  STUB_STREAM      how the stream ends: reasoning_only, cut or dropped
   STUB_REJECT      reject every chat request with the 422 echo
 """
 import argparse
@@ -81,8 +82,20 @@ class Handler(BaseHTTPRequestHandler):
         elif body.get("stream") and os.environ.get("STUB_STREAM_ERROR"):
             self.reply(200, 'data: {"error": "out of memory"}\n\ndata: [DONE]\n\n', "text/event-stream")
         elif body.get("stream"):
-            chunk = {"choices": [{"delta": {"content": "OFFLINE OK"}, "finish_reason": None}]}
-            self.reply(200, f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
+            def event(delta, finish=None):
+                return f"data: {json.dumps({'choices': [{'delta': delta, 'finish_reason': finish}]})}\n\n"
+            mode = os.environ.get("STUB_STREAM")
+            # Real servers end with finish_reason, a usage chunk with no choices, then [DONE].
+            end = 'data: {"choices": [], "usage": {}}\n\ndata: [DONE]\n\n'
+            if mode == "reasoning_only":
+                out = event({"reasoning": "still thinking"}) + event({}, "length") + end
+            elif mode == "cut":
+                out = event({"content": "OFFLINE"}) + event({}, "length") + end
+            elif mode == "dropped":
+                out = event({"content": "OFF"})
+            else:
+                out = event({"content": "OFFLINE OK"}) + event({}, "stop") + end
+            self.reply(200, out, "text/event-stream")
         else:
             self.reply(200, {"choices": [{"message": {"content": "OFFLINE OK"}}]})
 

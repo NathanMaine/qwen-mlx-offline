@@ -54,6 +54,29 @@ qwen_listeners() {
     awk '/^p/ {pid = substr($0, 2)} /^n(\*|127\.0\.0\.1):/ {print pid}' | sort -u
 }
 
+# A launcher banner says where prompts go, but Qwen Code takes the address from
+# its own settings. Say so when nothing there backs the banner up. Never blocks.
+#   qwen_check_provider MODEL_ID HOST:PORT [HOST:PORT ...]
+qwen_check_provider() {
+  python3 - "$HOME/.qwen/settings.json" "$@" <<'PY' >&2 ||
+import json, sys
+from urllib.parse import urlsplit
+
+cfg, model, addresses = sys.argv[1], sys.argv[2], [a.lower() for a in sys.argv[3:]]
+try:
+    with open(cfg) as fh:
+        providers = json.load(fh).get("modelProviders", {}).get("openai", [])
+    backed = any(p.get("id") == model and urlsplit(p.get("baseUrl", "")).netloc.lower() in addresses
+                 for p in providers)
+except (OSError, ValueError, AttributeError):
+    backed = False
+if not backed:
+    print(f"qwen: warning: ~/.qwen/settings.json has no provider for {model} at {addresses[0]}.")
+    print("qwen: Qwen Code, not this script, decides where requests go. Check before sending private code.")
+PY
+    echo "qwen: warning: could not check ~/.qwen/settings.json" >&2
+}
+
 qwen_loaded_model() {
   # Succeeds with no output when the server is not answering yet.
   { qwen_health || true; } | sed -n 's/.*"loaded_model"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'

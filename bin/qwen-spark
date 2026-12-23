@@ -7,6 +7,11 @@
 # Prompts leave this machine but stay on your LAN.
 set -euo pipefail
 
+# Shared settings. install.sh symlinks these scripts, so follow the link first.
+SELF="${BASH_SOURCE[0]}"
+[ -L "$SELF" ] && SELF="$(readlink "$SELF")"
+. "$(cd "$(dirname "$SELF")" && pwd)/qwen-env"
+
 HOST="${QWEN_SPARK_HOST:?set QWEN_SPARK_HOST to your LAN box, e.g. 10.0.0.5}"
 PORT="${QWEN_SPARK_PORT:-8000}"
 MODEL="${QWEN_SPARK_MODEL:-qwen4-35b-a3b-fp8}"
@@ -17,4 +22,5 @@ if ! curl -sf -m 5 "http://$HOST:$PORT/v1/models" >/dev/null 2>&1; then
 fi
 
 printf '\033[36m● SPARK\033[0m  %s  (%s:%s, LAN, 256K ctx)\n\n' "$MODEL" "$HOST" "$PORT"
+qwen_check_provider "$MODEL" "$HOST:$PORT"
 exec qwen -m "$MODEL" "$@"

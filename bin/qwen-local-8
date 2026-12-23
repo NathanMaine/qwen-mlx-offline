@@ -16,4 +16,5 @@ MODEL="$(qwen_model_path 8)"
 qwen-serve start 8
 
 printf '\033[32m● LOCAL 8-bit\033[0m  %s  (127.0.0.1:%s, offline)\n\n' "$QWEN_NAME" "$QWEN_PORT"
+qwen_check_provider "$MODEL" "127.0.0.1:$QWEN_PORT" "localhost:$QWEN_PORT"
 exec qwen -m "$MODEL" "$@"

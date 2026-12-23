@@ -209,6 +209,43 @@ class TestQq(Sandbox):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("out of memory", r.stderr)
 
+    def ask(self, *args, **stub):
+        self.serve(self.model(f"{QWEN4}-4bit"), **stub)
+        return self.run_script("qq", *args)
+
+    def test_reasoning_that_uses_the_whole_budget_is_not_success(self):
+        r = self.ask("--think", "hi", STUB_STREAM="reasoning_only")
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("-m", r.stderr)
+
+    def test_a_cut_off_answer_says_so(self):
+        r = self.ask("hi", STUB_STREAM="cut")
+        self.assertEqual(r.returncode, 0, r.stderr)  # asking for a short reply is legitimate
+        self.assertIn("cut off", r.stderr)
+        self.assertEqual(r.stdout, "OFFLINE\n")
+
+    def test_a_dropped_connection_is_not_success(self):
+        r = self.ask("hi", STUB_STREAM="dropped")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("before the answer finished", r.stderr)
+
+    def test_a_complete_answer_prints_no_warning(self):
+        r = self.ask("hi")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "OFFLINE OK\n", ""))
+
+    def test_effort_without_think_is_not_ignored_silently(self):
+        r = self.ask("--effort", "xhigh", "hi")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--think", r.stderr)
+
+    def test_interactive_chat_survives_a_failed_answer(self):
+        self.serve(self.model(f"{QWEN4}-4bit"), STUB_STREAM_ERROR="1")
+        r = subprocess.run(["qq", "-i"], env=self.env, input="one\ntwo\nexit\n",
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0, "piped turns failed, so the script must know")
+        self.assertEqual(r.stderr.count("out of memory"), 2)
+        self.assertEqual(len(self.requests()[-1]["messages"]), 1, "a failed turn is not kept")
+
     def test_waits_for_a_load_in_progress_instead_of_restarting_it(self):
         self.model(f"{QWEN4}-4bit")
         loading = self.model(f"{QWEN4}-8bit")
@@ -235,6 +272,48 @@ class TestLocalAgent(Sandbox):
             r = self.run_script(f"qwen-local-{quant}")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn(f"agent -m {model}", r.stdout)
+
+
+class TestBanners(Sandbox):
+    """A banner says where code goes; Qwen Code's own settings decide it."""
+
+    def providers(self, *pairs):
+        cfg = self.home / ".qwen" / "settings.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps({"modelProviders": {"openai": [
+            {"id": model, "baseUrl": url} for model, url in pairs]}}))
+
+    def launch(self, script, **env):
+        executable(self.tmp / "stubs" / "qwen", '#!/bin/sh\necho launched\n')
+        r = self.run_script(script, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("launched", r.stdout)  # a warning never blocks the launch
+        return r
+
+    def test_local_warns_when_no_provider_backs_the_banner(self):
+        self.model(f"{QWEN4}-4bit")
+        self.assertIn("warning", self.launch("qwen-local-4").stderr)  # no settings at all
+        # What someone has after setting up 3.8 and then pulling the Qwen4 default.
+        self.providers((self.model(f"{QWEN38}-4bit"), f"http://127.0.0.1:{self.port}/v1"))
+        self.assertIn("warning", self.launch("qwen-local-4").stderr)
+
+    def test_local_is_quiet_when_the_provider_matches(self):
+        model = self.model(f"{QWEN4}-4bit")
+        self.providers((model, f"http://localhost:{self.port}/v1"))
+        self.assertNotIn("warning", self.launch("qwen-local-4").stderr)
+
+    def test_local_warns_when_the_provider_points_elsewhere(self):
+        model = self.model(f"{QWEN4}-8bit")
+        self.providers((model, "https://example.invalid/v1"))
+        self.assertIn("warning", self.launch("qwen-local-8").stderr)
+
+    def test_spark_checks_the_address_it_prints(self):
+        self.serve(self.model("anything"))
+        env = {"QWEN_SPARK_HOST": "127.0.0.1", "QWEN_SPARK_PORT": str(self.port)}
+        self.providers(("qwen4-35b-a3b-fp8", "http://some-other-box:8000/v1"))
+        self.assertIn("warning", self.launch("qwen-spark", **env).stderr)
+        self.providers(("qwen4-35b-a3b-fp8", f"http://127.0.0.1:{self.port}/v1"))
+        self.assertNotIn("warning", self.launch("qwen-spark", **env).stderr)
 
 
 class TestProcessSafety(Sandbox):
@@ -492,6 +571,62 @@ class TestThink(Sandbox):
         provider = json.loads(cfg.read_text())["modelProviders"]["openai"][0]
         return provider.get("generationConfig", {}).get("extra_body", {}).get("chat_template_kwargs")
 
+    def config(self, text):
+        cfg = self.home / ".qwen" / "settings.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(text)
+        return cfg
+
+    def assert_plain_failure(self, r, expected):
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn(expected, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_no_local_provider_is_not_success(self):
+        text = json.dumps({"modelProviders": {"openai": [
+            {"name": "cloud", "baseUrl": "https://example.invalid/v1"}]}})
+        cfg = self.config(text)
+        for mode in ("off", "on", "status"):
+            self.assert_plain_failure(self.run_script("qwen-think", mode), "no local provider")
+        self.assertEqual(cfg.read_text(), text, "nothing to change, so nothing written")
+
+    def test_a_missing_or_broken_settings_file_is_explained(self):
+        self.assert_plain_failure(self.run_script("qwen-think", "off"), "settings.json")
+        self.config("{not json")
+        self.assert_plain_failure(self.run_script("qwen-think", "off"), "settings.json")
+        self.config('{"theme": "dark"}')
+        self.assert_plain_failure(self.run_script("qwen-think", "off"), "no local provider")
+
+    def test_localhost_counts_as_local(self):
+        cfg = self.config(json.dumps({"modelProviders": {"openai": [
+            {"name": "local", "baseUrl": "http://localhost:8080/v1"}]}}))
+        r = self.run_script("qwen-think", "off")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.kwargs(cfg), {"enable_thinking": False})
+
+    def test_a_read_only_settings_file_is_left_alone(self):
+        cfg = self.settings()
+        before = cfg.read_text()
+        cfg.chmod(0o400)
+        self.assert_plain_failure(self.run_script("qwen-think", "off"), "read-only")
+        self.assertEqual(cfg.read_text(), before)
+        self.assertEqual(self.run_script("qwen-think", "status").returncode, 0)
+
+    def test_rewriting_keeps_the_link_and_permissions(self):
+        real = self.tmp / "dotfiles-settings.json"
+        cfg = self.settings()
+        real.write_text(cfg.read_text())
+        real.chmod(0o600)
+        cfg.unlink()
+        cfg.symlink_to(real)
+        inode = real.stat().st_ino
+        r = self.run_script("qwen-think", "low")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(cfg.is_symlink())
+        self.assertEqual(real.stat().st_mode & 0o777, 0o600)
+        self.assertNotEqual(real.stat().st_ino, inode, "replaced whole, not truncated in place")
+        self.assertEqual(self.kwargs(cfg)["reasoning_effort"], "low")
+
     def test_qwen4_levels(self):
         cfg = self.settings()
         self.assertEqual(self.run_script("qwen-think", "high").returncode, 0)
@@ -518,19 +653,87 @@ class TestSpark(Sandbox):
 
 
 class TestInstall(Sandbox):
-    def install(self, **env):
-        pip_log = self.tmp / "pip.log"
+    def run_install(self, python_is_new=True, **env):
+        self.pip_log = self.tmp / "pip.log"
+        self.venv, self.out = self.tmp / "venv", self.tmp / "out"
         executable(self.tmp / "stubs" / "uname",
                    '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n')
         executable(self.tmp / "stubs" / "python3", f"""#!/bin/sh
+[ "$1" = -V ] && {{ echo "Python {'3.12.8' if python_is_new else '3.9.6'}"; exit 0; }}
+[ "$1" = -c ] && exit {0 if python_is_new else 1}
 mkdir -p "$3/bin"
-printf '#!/bin/sh\\necho "$@" >> "{pip_log}"\\n' > "$3/bin/python"
-chmod +x "$3/bin/python"
+printf '#!/bin/sh\\necho "$@" >> "{self.pip_log}"\\n' > "$3/bin/python"
+printf '#!/bin/sh\\n' > "$3/bin/hf"
+printf '#!/bin/sh\\n' > "$3/bin/mlx_vlm.server"
+chmod +x "$3"/bin/*
 """)
-        r = self.run_script("/bin/bash", str(REPO / "install.sh"), env={
-            "QWEN_VENV": str(self.tmp / "venv"), "QWEN_BIN_DIR": str(self.tmp / "out"), **env})
+        return self.run_script("/bin/bash", str(REPO / "install.sh"), env={
+            "QWEN_VENV": str(self.venv), "QWEN_BIN_DIR": str(self.out), **env})
+
+    def install(self, **env):
+        r = self.run_install(**env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        return r.stdout, pip_log.read_text()
+        return r.stdout, self.pip_log.read_text()
+
+    def test_hf_is_on_path_for_the_next_step(self):
+        self.install()
+        self.assertEqual((self.out / "hf").resolve(), self.venv / "bin" / "hf")
+
+    def test_an_hf_you_already_have_is_left_in_charge(self):
+        executable(self.tmp / "stubs" / "hf", "#!/bin/sh\n")
+        self.install()
+        self.assertFalse((self.out / "hf").exists())
+
+    def test_old_python_is_named_before_anything_is_created(self):
+        r = self.run_install(python_is_new=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("3.10", r.stderr)
+        self.assertIn("3.9.6", r.stderr)
+        self.assertFalse(self.venv.exists())
+
+    def test_your_own_files_are_not_replaced(self):
+        out = self.tmp / "out"
+        executable(out / "qq", "my own script\n")
+        executable(self.tmp / "dotfiles" / "vram", "also mine\n")
+        (out / "vram").symlink_to(self.tmp / "dotfiles" / "vram")
+        printed, _ = self.install()
+        self.assertEqual((out / "qq").read_text(), "my own script\n")
+        self.assertEqual((out / "vram").read_text(), "also mine\n")
+        self.assertIn(str(out / "qq"), printed)
+        self.assertIn(str(out / "vram"), printed)
+        self.assertEqual((out / "qwen-serve").resolve(), BIN / "qwen-serve")
+
+    def test_your_own_runtime_links_are_not_replaced(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        mine = self.tmp / "other-env" / "bin" / "mlx_vlm.server"  # e.g. a pipx install
+        executable(mine, "other\n")
+        (out / "mlx_vlm.server").symlink_to(mine)
+        printed, _ = self.install()
+        self.assertEqual((out / "mlx_vlm.server").resolve(), mine)
+        self.assertIn(str(out / "mlx_vlm.server"), printed)
+
+    def test_runtime_links_from_an_earlier_install_are_updated(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        # The default venv, then an install into a different one, then a third.
+        (out / "mlx_vlm.server").symlink_to(self.home / ".venvs" / "mlx" / "bin" / "mlx_vlm.server")
+        self.install()
+        self.assertEqual((out / "mlx_vlm.server").resolve(), self.venv / "bin" / "mlx_vlm.server")
+        first = self.venv
+        self.install(QWEN_VENV=str(self.tmp / "venv2"))
+        self.assertNotEqual(first, self.tmp / "venv2")
+        self.assertEqual((out / "mlx_vlm.server").resolve(),
+                         self.tmp / "venv2" / "bin" / "mlx_vlm.server")
+
+    def test_links_from_an_earlier_clone_are_updated(self):
+        old = self.tmp / "old-clone" / "bin"
+        for name in ("qq", "qwen-serve", "qwen-preflight"):
+            executable(old / name, "old\n")
+        (self.tmp / "out").mkdir()
+        (self.tmp / "out" / "qq").symlink_to(old / "qq")
+        self.install()
+        self.assertEqual((self.tmp / "out" / "qq").resolve(), BIN / "qq")
 
     def test_qwen4_install_pins_the_runtime(self):
         out, pip = self.install()
