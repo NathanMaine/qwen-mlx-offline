@@ -1,5 +1,8 @@
 # Qwen3.8-27B on Apple M5 Max, Complete MLX Performance Data
 
+> **This is the Qwen3.8 record.** Qwen4 measurements are in
+> [QWEN4-BENCHMARKS.md](QWEN4-BENCHMARKS.md).
+
 Complete measurement record behind the numbers in the README:
 4-bit vs 8-bit, reasoning on vs off, MTP speculative decoding, and a
 llama.cpp cross-check.

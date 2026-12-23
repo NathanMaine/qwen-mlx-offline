@@ -5,9 +5,13 @@
 # Usage:  qwen-preflight [4|8]
 set -uo pipefail
 
-QUANT="${1:-${QWEN_QUANT:-8}}"
-VENV="${QWEN_VENV:-$HOME/.venvs/mlx}"
-MODEL_ROOT="${QWEN_MODEL_ROOT:-$HOME/models}"
+# Shared settings. install.sh symlinks these scripts, so follow the link first.
+SELF="${BASH_SOURCE[0]}"
+[ -L "$SELF" ] && SELF="$(readlink "$SELF")"
+. "$(cd "$(dirname "$SELF")" && pwd)/qwen-env"
+
+QUANT="${1:-${QWEN_QUANT:-$QWEN_DEFAULT_QUANT}}"
+VENV="$QWEN_VENV"
 
 fail=0
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; }
@@ -31,10 +35,10 @@ fi
 
 RAM=$(( $(sysctl -n hw.memsize) / 1073741824 ))
 case "$QUANT" in
-  8) [ "$RAM" -ge 64 ] && ok "${RAM} GB unified (8-bit needs 64+)" \
-                       || bad "${RAM} GB unified; 8-bit needs 64+. Use quant 4." ;;
-  4) [ "$RAM" -ge 32 ] && ok "${RAM} GB unified (4-bit needs 32+)" \
-                       || bad "${RAM} GB unified; 4-bit needs 32+" ;;
+  8) [ "$RAM" -ge "$QWEN_RAM_8" ] && ok "${RAM} GB unified ($QWEN_NAME 8-bit needs ${QWEN_RAM_8}+)" \
+                       || bad "${RAM} GB unified; $QWEN_NAME 8-bit needs ${QWEN_RAM_8}+. Use quant 4." ;;
+  4) [ "$RAM" -ge "$QWEN_RAM_4" ] && ok "${RAM} GB unified ($QWEN_NAME 4-bit needs ${QWEN_RAM_4}+)" \
+                       || bad "${RAM} GB unified; $QWEN_NAME 4-bit needs ${QWEN_RAM_4}+" ;;
   *) bad "unknown quant '$QUANT' (expected 4 or 8)" ;;
 esac
 
@@ -52,18 +56,24 @@ esac
 echo "Runtime"
 if [ -x "$VENV/bin/python" ]; then
   ok "venv $VENV"
-  "$VENV/bin/python" - <<'PY'
-import importlib
-try:
-    import json, os, pathlib
-    root = pathlib.Path(__file__).resolve()
-except Exception:
-    pass
-for mod in ("mlx", "mlx_vlm"):
+  "$VENV/bin/python" - "$QWEN_MIN_MLX_VLM" "$QWEN_NAME" <<'PY' || fail=1
+import importlib, re, sys
+from importlib import metadata
+bad = False
+for mod, dist in (("mlx", "mlx"), ("mlx_vlm", "mlx-vlm")):
     try:
-        print(f"  \033[32m✓\033[0m {mod} {importlib.import_module(mod).__version__}")
+        importlib.import_module(mod)
+        print(f"  \033[32m✓\033[0m {mod} {metadata.version(dist)}")
     except Exception as e:
+        bad = True
         print(f"  \033[31m✗\033[0m {mod}: {e}")
+def numbers(v):
+    return tuple(int(n) for n in re.findall(r"\d+", v)[:3])
+minimum, name = sys.argv[1:3]
+if not bad and numbers(metadata.version("mlx-vlm")) < numbers(minimum):
+    bad = True
+    print(f"  \033[31m✗\033[0m {name} needs mlx-vlm {minimum} or newer. Re-run install.sh")
+sys.exit(1 if bad else 0)
 PY
   echo "     (versions this repo measured are in VERSIONS.md)"
 else
@@ -71,7 +81,7 @@ else
 fi
 
 echo "Weights"
-for p in "$MODEL_ROOT/Qwen3.8-27B-${QUANT}bit" "$MODEL_ROOT/Qwen3.8-27B-MTP-4bit"; do
+for p in "$(qwen_model_path "$QUANT")" ${QWEN_DEFAULT_DRAFT:+"$QWEN_DEFAULT_DRAFT"}; do
   if [ -f "$p/config.json" ]; then
     ok "$(basename "$p")  $(du -sh "$p" 2>/dev/null | cut -f1)"
   else
@@ -81,7 +91,9 @@ done
 
 echo "Disk"
 AVAIL=$(df -g "$HOME" | awk 'NR==2{print $4}')
-[ "$AVAIL" -ge 20 ] && ok "${AVAIL} GB free" || warn "${AVAIL} GB free (models want 16-30 GB)"
+if [ "$QUANT" = 8 ]; then NEED=$QWEN_DISK_8; else NEED=$QWEN_DISK_4; fi
+[ "$AVAIL" -ge "$NEED" ] && ok "${AVAIL} GB free" \
+  || warn "${AVAIL} GB free ($QWEN_NAME ${QUANT}-bit wants about ${NEED} GB to download)"
 
 echo
 if [ $fail -eq 0 ]; then echo "preflight PASSED — qwen-serve start $QUANT"

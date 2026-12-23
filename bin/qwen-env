@@ -1,0 +1,60 @@
+# Shared settings for the qwen-* scripts. Sourced, never run.
+#
+# QWEN_GEN picks the model generation:
+#   4    Qwen4-35B-A3B  (default)
+#   3.8  Qwen3.8-27B    (the original release; its measurements are in docs/)
+
+QWEN_GEN="${QWEN_GEN:-4}"
+QWEN_MODEL_ROOT="${QWEN_MODEL_ROOT:-$HOME/models}"
+QWEN_VENV="${QWEN_VENV:-$HOME/.venvs/mlx}"
+QWEN_PORT="${QWEN_PORT:-8080}"
+
+case "$QWEN_GEN" in
+  4)
+    QWEN_NAME="Qwen4-35B-A3B"
+    # No separate MLX drafter for Qwen4. See docs/QWEN4-BENCHMARKS.md, Mac status.
+    QWEN_DEFAULT_DRAFT=""
+    QWEN_DEFAULT_QUANT=4   # the 8-bit is 60 GB
+    QWEN_RAM_4=48; QWEN_RAM_8=96
+    QWEN_DISK_4=35; QWEN_DISK_8=62
+    QWEN_EFFORTS="low high xhigh"
+    QWEN_MIN_MLX_VLM=0.8.6   # first release with the qwen4_moe model
+    ;;
+  3.8)
+    QWEN_NAME="Qwen3.8-27B"
+    QWEN_DEFAULT_DRAFT="$QWEN_MODEL_ROOT/Qwen3.8-27B-MTP-4bit"
+    QWEN_DEFAULT_QUANT=8
+    QWEN_RAM_4=32; QWEN_RAM_8=64
+    QWEN_DISK_4=20; QWEN_DISK_8=30
+    QWEN_EFFORTS="low medium xhigh"
+    QWEN_MIN_MLX_VLM=0.6.14
+    ;;
+  *)
+    echo "qwen: unknown QWEN_GEN '$QWEN_GEN' (expected 4 or 3.8)" >&2
+    exit 2
+    ;;
+esac
+
+qwen_model_path() { printf '%s/%s-%sbit' "$QWEN_MODEL_ROOT" "$QWEN_NAME" "$1"; }
+
+# The model the running server holds, empty if none. /health names the loaded
+# one; /v1/models may also list every other model in the Hugging Face cache.
+qwen_health() { curl -sf -m 5 "http://127.0.0.1:$QWEN_PORT/health" 2>/dev/null; }
+
+# True only for an MLX model server. Anything else on the port is someone
+# else's program and is never signalled.
+qwen_is_server_pid() {
+  ps -ww -o command= -p "$1" 2>/dev/null | grep -Eq '(^|/| )mlx_(vlm|lm)[. ]server( |$)'
+}
+
+# Only listeners that share our address: loopback IPv4 or a wildcard. A program
+# on [::1] or on a LAN address does not collide with us.
+qwen_listeners() {
+  lsof -nP -iTCP:"$QWEN_PORT" -sTCP:LISTEN -Fpn 2>/dev/null |
+    awk '/^p/ {pid = substr($0, 2)} /^n(\*|127\.0\.0\.1):/ {print pid}' | sort -u
+}
+
+qwen_loaded_model() {
+  # Succeeds with no output when the server is not answering yet.
+  { qwen_health || true; } | sed -n 's/.*"loaded_model"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+}

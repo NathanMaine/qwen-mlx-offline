@@ -1,6 +1,118 @@
-# Qwen 3.8 on a MacBook, Offline, All Day
+# Qwen on a MacBook, Offline, All Day
 
 ![A laptop running a local model in a beach chair, no network in sight](assets/hero.jpg)
+
+## Update 2 (December 2026): Qwen4
+
+The commands now run **Qwen4-35B-A3B** by default. Qwen3.8 still works
+(`QWEN_GEN=3.8`), and everything written about it is kept
+[below](#the-original-release-qwen38-27b-august-2026), unchanged.
+
+**Read this first.** We have measured Qwen4 on a DGX Spark, **not on a Mac**.
+The Mac scripts were run end to end against the current `mlx_vlm` server with a
+small stand-in model. We have not loaded the real Qwen4 weights on a Mac.
+
+### What changed from 3.8
+
+| | Qwen3.8-27B | Qwen4-35B-A3B |
+|---|---|---|
+| Design | dense, all 27B used per token | mixture of experts, 35B total, 3B active per token |
+| Native context | 262,144 | 1,048,576 |
+| 4-bit download | 16 GB | 32 GB |
+| 8-bit download | 29.5 GB | 60 GB |
+| Memory asked for, 4-bit / 8-bit | 32 / 64 GB | 48 / 96 GB (derived from file sizes, untested) |
+| Default quant | 8-bit | **4-bit** |
+| MTP drafter on Mac | separate 253 MB adapter | none in the plain build; not tested |
+| Reasoning levels | `low`, `medium`, `xhigh` | `low`, `high`, `xhigh`, or off |
+| `mlx-vlm` | 0.6.14 | 0.8.6 |
+| `qwen-spark` target, decode | 3.8-27B NVFP4, 22.3 t/s | 4-35B-A3B FP8, about 41 t/s |
+
+The two Spark figures came from different scripts, so read them as history, not
+as a controlled comparison.
+
+### Install
+
+**Requires:** Apple Silicon Mac, macOS 26+, 48 GB unified memory for the 4-bit
+or 96 GB for the 8-bit.
+
+```bash
+git clone https://github.com/NathanMaine/qwen-mlx-offline.git
+cd qwen-mlx-offline
+./install.sh
+
+# 4-bit, 32 GB
+hf download mlx-community/Qwen4-35B-A3B-4bit \
+  --revision 8f55c0174eea7d6ee46ccaefdc1b59b219800209 \
+  --local-dir ~/models/Qwen4-35B-A3B-4bit
+
+qwen-preflight 4
+qwen-serve start 4
+qq "hello"
+```
+
+The commands are the same as before. Note that `qwen-local-4` means **the 4-bit
+build**, not "Qwen4".
+
+To keep the 3.8 setup exactly as it was measured, give it its own environment:
+
+```bash
+QWEN_GEN=3.8 QWEN_VENV=~/.venvs/mlx38 ./install.sh
+export QWEN_GEN=3.8 QWEN_VENV=~/.venvs/mlx38
+```
+
+### Qwen4 on the DGX Spark
+
+Measured on 2026-12-23, reasoning off, 3 clean runs per row:
+
+| Prompt tokens | Decode | Time to first token |
+|---|---|---|
+| 2,063 | **41.4 t/s** | 0.5 s |
+| 8,119 | 40.9 t/s | 1.9 s |
+| 32,200 | 40.8 t/s | 7.5 s |
+| 128,641 | 39.8 t/s | 31.4 s |
+
+Four requests at once give about 96 t/s in total.
+
+- [docs/SPARK.md](docs/SPARK.md): how it is served, the launcher, the flags,
+  memory budget, and operations
+- [docs/QWEN4-BENCHMARKS.md](docs/QWEN4-BENCHMARKS.md): the model, the
+  measurements, the research, and what has not been tested
+
+### Four things worth knowing about Qwen4
+
+**Reasoning off can fail easy-looking questions.** Asked for a one-word answer,
+"is *listen* an anagram of *silent*?" was wrong 20 times out of 20 with
+reasoning off and right 19 out of 20 at `low`.
+
+**`medium` effort is gone.** `qq` and `qwen-think` tell you which levels work.
+
+**Someone else's long prompt can stall you.** On a shared server, the same
+request fell from about 42 t/s to about 10.
+
+**Sampling is real now on the Spark.** Set `temperature: 0` if you need the same
+output twice.
+
+### Also fixed in this update
+
+- `qwen-serve` crashed on macOS's stock bash when no drafter was present
+- `qwen-offline-check` could report success on a rejected request
+- `qq` could swap a different model into the server
+- `qwen-serve` and `qwen-stop` could kill an unrelated program on the same port;
+  they now only signal MLX servers
+- A second `start` during a load killed it and began again
+- The server is now started with the Hugging Face Hub disabled
+- `tests/` runs the scripts against a stub server:
+  `python3 -m unittest discover -s tests`
+
+Details in [AUDIT_AND_PLAN.md](AUDIT_AND_PLAN.md).
+
+---
+
+# The original release: Qwen3.8-27B (August 2026)
+
+Everything below is the first release as written. The same commands now default
+to Qwen4, so prefix them with `QWEN_GEN=3.8` (or export it) to get what is
+described here. The speeds and memory figures below are Qwen3.8 on an M5 Max.
 
 A complete setup for running **Qwen3.8-27B** locally on Apple Silicon with MLX,
 fast enough to actually work with. No internet, no API key, no per-token bill.

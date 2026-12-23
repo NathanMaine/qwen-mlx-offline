@@ -2,37 +2,69 @@
 # Persistent Qwen MLX server: loads the model once and keeps it resident.
 # Usage: qwen-serve [start|stop|status|log] [4|8]
 #
-# Uses mlx_vlm.server (not mlx_lm.server) so the model's own MTP head can drive
-# speculative decoding: measured 15.5 -> ~29-47 tok/s depending on quant,
-# because the 27B verifies every token the drafter proposes.
+# Uses mlx_vlm.server (not mlx_lm.server) so an MTP head can drive speculative
+# decoding. On Qwen3.8 that measured 15.5 -> ~29-47 tok/s depending on quant,
+# because the 27B verifies every token the drafter proposes. Qwen4 has no
+# separate MLX drafter; set QWEN_DRAFT_MODEL if your build carries an MTP head.
 #
 # Set QWEN_NO_MTP=1 to fall back to plain decoding.
 set -euo pipefail
 
+# Shared settings. install.sh symlinks these scripts, so follow the link first.
+SELF="${BASH_SOURCE[0]}"
+[ -L "$SELF" ] && SELF="$(readlink "$SELF")"
+. "$(cd "$(dirname "$SELF")" && pwd)/qwen-env"
+
 # Quant selection: `qwen-serve start 4` or `start 8`, or QWEN_QUANT=4.
-# Default 8-bit, near-lossless; 4-bit is ~1.6x faster but degrades on hard
-# reasoning and code. The same MTP drafter serves both targets.
-QUANT="${QWEN_QUANT:-8}"
+# With neither, Qwen4 loads 4-bit (the only build that fits under 96 GB) and
+# Qwen3.8 loads 8-bit, as it did before.
+QUANT="${QWEN_QUANT:-$QWEN_DEFAULT_QUANT}"
 case "${2:-}" in 4|8) QUANT="$2" ;; esac
 
-MODEL="${QWEN_MODEL:-$HOME/models/Qwen3.8-27B-${QUANT}bit}"
-DRAFT="${QWEN_DRAFT_MODEL:-$HOME/models/Qwen3.8-27B-MTP-4bit}"
-PORT="${QWEN_PORT:-8080}"
-VENV="$HOME/.venvs/mlx/bin"
+MODEL="${QWEN_MODEL:-$(qwen_model_path "$QUANT")}"
+DRAFT="${QWEN_DRAFT_MODEL:-$QWEN_DEFAULT_DRAFT}"
+PORT="$QWEN_PORT"
+VENV="$QWEN_VENV/bin"
 STATE="$HOME/.local/state/qwen"
 LOG="$STATE/server.log"
 PIDFILE="$STATE/server.pid"
 mkdir -p "$STATE"
 
-is_up() { curl -sf -m 2 "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1; }
+is_up() { qwen_health >/dev/null 2>&1; }
 
-# Which model the running server actually holds (its /v1/models id is the path).
-loaded_model() {
-  curl -sf -m 2 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
-    | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
+is_loading() { qwen_health | grep -q '"preload_in_progress"[[:space:]]*:[[:space:]]*true'; }
+
+# Our servers on this port: those listening, plus one we launched that has not
+# opened the port yet (older mlx_vlm loads the model before it listens).
+server_pids() {
+  local p
+  {
+    for p in $(qwen_listeners); do qwen_is_server_pid "$p" && echo "$p"; done
+    p=$(cat "$PIDFILE" 2>/dev/null || true)
+    if [ -n "$p" ] && qwen_is_server_pid "$p"; then
+      case "$(ps -ww -o command= -p "$p") " in *" --port $PORT "*) echo "$p" ;; esac
+    fi
+  } | sort -u
 }
 
-# Free the port even when we did not write the pidfile (e.g. a hand-started
+# Pid of a program on the port that is not a model server.
+foreign_listener() {
+  local p
+  for p in $(qwen_listeners); do qwen_is_server_pid "$p" || { echo "$p"; return 0; }; done
+  return 1
+}
+
+# Usable, not merely listening: newer mlx_vlm answers while still loading.
+is_ready() {
+  local h
+  h=$(qwen_health) || return 1
+  case "$h" in *'"model_ready":false'*|*'"model_ready": false'*) return 1 ;; esac
+  [ -n "$(qwen_loaded_model)" ]
+}
+
+load_failed() { qwen_health | grep -q '"preload_failures"[[:space:]]*:[[:space:]]*{[[:space:]]*"'; }
+
+# Stop our server even when we did not write the pidfile (e.g. a hand-started
 # server). Killing by pidfile alone silently leaves the old quant serving.
 #
 # Waits for the PROCESS to exit, not just the socket to close: mlx_vlm.server
@@ -40,7 +72,7 @@ loaded_model() {
 # reports "unloaded" with tens of GB still resident. Escalates to KILL.
 force_stop() {
   local pids p
-  pids=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+  pids=$(server_pids)
   [ -z "$pids" ] && { rm -f "$PIDFILE"; return 0; }
 
   kill $pids 2>/dev/null || true
@@ -61,22 +93,66 @@ force_stop() {
   rm -f "$PIDFILE"
 }
 
+# Exits the script: 0 once the model is usable, 1 if it never will be.
+wait_until_ready() {
+  local pid=$1 deadline=$((SECONDS + ${QWEN_LOAD_TIMEOUT:-600}))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if is_ready; then echo " ready on :$PORT"; exit 0; fi
+    if load_failed; then
+      echo; echo "qwen: the model failed to load, see $LOG" >&2
+      tail -20 "$LOG" >&2; force_stop; exit 1
+    fi
+    kill -0 "$pid" 2>/dev/null || { echo; echo "qwen: server died, see $LOG" >&2; tail -20 "$LOG" >&2; exit 1; }
+    printf '.'; sleep 1
+  done
+  echo; echo "qwen: timed out waiting for server, see $LOG" >&2; exit 1
+}
+
 case "${1:-start}" in
   start)
-    if is_up; then
-      cur=$(loaded_model)
-      if [ "$cur" = "$MODEL" ]; then
+    if other=$(foreign_listener); then
+      echo "qwen: port $PORT is in use by another program (pid $other). Set QWEN_PORT." >&2
+      exit 1
+    fi
+
+    server=$(server_pids | head -1)
+    if [ -n "$server" ]; then
+      cur=$(qwen_loaded_model)
+      if [ "$cur" = "$MODEL" ] && is_ready; then
         echo "qwen: already serving ${QUANT}-bit on :$PORT"; exit 0
       fi
+      # Still loading? Wait rather than kill it, when it is loading what was
+      # asked for, or when nothing in particular was asked for (as from qq).
+      listening=""
+      qwen_listeners | grep -qx "$server" && listening=1
+      # Port open but silent: hung, or merely very busy. We cannot tell which,
+      # so say so instead of killing it or waiting on it.
+      if [ -n "$listening" ] && ! is_up; then
+        echo "qwen: the server on :$PORT (pid $server) is not answering." >&2
+        echo "qwen: if it stays that way: qwen-serve stop, then start again" >&2
+        exit 1
+      fi
+      wanted=""
+      case "$(ps -ww -o command= -p "$server") " in *" --model $MODEL "*) wanted=1 ;; esac
+      [ -z "${2:-}${QWEN_QUANT:-}${QWEN_MODEL:-}" ] && wanted=1
+      if [ -n "$wanted" ] && { [ -z "$listening" ] || is_loading; }; then
+        printf 'qwen: a model is already loading, waiting '
+        wait_until_ready "$server"
+      fi
+    fi
+
+    # Before anything is stopped: a typo or a missing download must not cost
+    # you the model that is already working.
+    [ -d "$MODEL" ] || { echo "qwen: model not found at $MODEL" >&2; exit 1; }
+    if [ -n "$server" ]; then
       # Wrong quant loaded, swap it rather than pretending we honoured the ask.
-      echo "qwen: swapping $(basename "$cur") -> $(basename "$MODEL")"
+      echo "qwen: swapping $(basename "${cur:-nothing}") -> $(basename "$MODEL")"
       force_stop
     fi
-    [ -d "$MODEL" ] || { echo "qwen: model not found at $MODEL" >&2; exit 1; }
 
     # Speculative decoding only when the drafter is actually present.
     spec=()
-    if [ -z "${QWEN_NO_MTP:-}" ] && [ -d "$DRAFT" ]; then
+    if [ -z "${QWEN_NO_MTP:-}" ] && [ -n "$DRAFT" ] && [ -d "$DRAFT" ]; then
       spec=(--draft-model "$DRAFT" --draft-kind mtp)
     fi
 
@@ -107,10 +183,12 @@ case "${1:-start}" in
     guard=(--max-kv-size "$KV_SIZE" --kv-bits "$KV_BITS")
     [ -n "${QWEN_NO_KV_GUARD:-}" ] && guard=()
 
-    nohup "$VENV/mlx_vlm.server" \
+    # The weights are local directories, so the server never needs the Hub.
+    # ${a[@]+...} because stock macOS bash 3.2 treats an empty array as unbound.
+    HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 nohup "$VENV/mlx_vlm.server" \
       --model "$MODEL" \
-      "${spec[@]}" \
-      "${guard[@]}" \
+      ${spec[@]+"${spec[@]}"} \
+      ${guard[@]+"${guard[@]}"} \
       --host 127.0.0.1 \
       --port "$PORT" \
       --max-tokens 4096 \
@@ -120,24 +198,34 @@ case "${1:-start}" in
 
     printf 'qwen: loading %s%s ' "$(basename "$MODEL")" \
       "$([ ${#spec[@]} -gt 0 ] && echo ' +MTP' || echo '')"
-    for _ in $(seq 1 180); do
-      if is_up; then echo " ready on :$PORT"; exit 0; fi
-      kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { echo; echo "qwen: server died, see $LOG" >&2; tail -20 "$LOG" >&2; exit 1; }
-      printf '.'; sleep 1
-    done
-    echo; echo "qwen: timed out waiting for server, see $LOG" >&2; exit 1
+    wait_until_ready "$(cat "$PIDFILE")"
     ;;
   stop)
-    if is_up; then force_stop; echo "qwen: stopped"; else echo "qwen: not running"; rm -f "$PIDFILE"; fi
+    if [ -n "$(server_pids)" ]; then
+      force_stop; echo "qwen: stopped"
+    else
+      rm -f "$PIDFILE"
+      if other=$(foreign_listener); then
+        echo "qwen: not running (port $PORT belongs to another program, pid $other, left alone)"
+      else
+        echo "qwen: not running"
+      fi
+    fi
     ;;
   status)
-    if is_up; then
+    if is_up && ! foreign_listener >/dev/null; then
       # Report what is ACTUALLY loaded, not the default $MODEL would resolve to.
-      cur=$(loaded_model)
-      echo "qwen: serving on :$PORT (model $cur)"
-      [ -d "$DRAFT" ] && [ -z "${QWEN_NO_MTP:-}" ] && echo "qwen: MTP speculative decoding enabled"
-      case "$cur" in *4bit) echo "qwen: 4-bit  (~47 tok/s, 15.5 GB)";; *8bit) echo "qwen: 8-bit  (~29 tok/s, 28 GB)";; esac
-      rss=$(ps -o rss= -p "$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)" 2>/dev/null || true)
+      cur=$(qwen_loaded_model)
+      echo "qwen: serving on :$PORT (model ${cur:-none loaded})"
+      if [ -n "$DRAFT" ] && [ -d "$DRAFT" ] && [ -z "${QWEN_NO_MTP:-}" ]; then
+        echo "qwen: MTP speculative decoding enabled"
+      fi
+      # Speeds are only quoted where this repo measured them (M5 Max, Qwen3.8).
+      case "$cur" in
+        *Qwen3.8*4bit) echo "qwen: 4-bit  (~47 tok/s, 15.5 GB)";;
+        *Qwen3.8*8bit) echo "qwen: 8-bit  (~29 tok/s, 28 GB)";;
+      esac
+      rss=$(ps -o rss= -p "$(qwen_listeners | head -1)" 2>/dev/null || true)
       [ -n "$rss" ] && awk -v r="$rss" 'BEGIN{printf "qwen: %.1f GB resident\n", r/1024/1024}'
     else echo "qwen: not running"; exit 1; fi
     ;;

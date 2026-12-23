@@ -2,12 +2,19 @@
 # Turn reasoning on/off for the LOCAL Qwen providers in Qwen Code.
 #   qwen-think off     fast, no reasoning
 #   qwen-think on      reasoning at low effort (default)
-#   qwen-think low|medium|xhigh
+#   qwen-think low|high|xhigh      Qwen4
+#   qwen-think low|medium|xhigh    Qwen3.8 (QWEN_GEN=3.8)
 #   qwen-think status
 #
 # Qwen Code reads settings.json at startup and has no per-invocation flag, so
 # the setting has to be written before launching. Restart Qwen Code after.
 set -euo pipefail
+
+# Shared settings. install.sh symlinks these scripts, so follow the link first.
+SELF="${BASH_SOURCE[0]}"
+[ -L "$SELF" ] && SELF="$(readlink "$SELF")"
+. "$(cd "$(dirname "$SELF")" && pwd)/qwen-env"
+
 CFG="$HOME/.qwen/settings.json"
 
 case "${1:-status}" in
@@ -22,7 +29,14 @@ for p in s["modelProviders"]["openai"]:
         print(f'  {p["name"]}\n     reasoning: {"ON  (effort=%s)"%kw.get("reasoning_effort","?") if on else "OFF"}')
 PY
     ;;
-  on|off|low|medium|xhigh)
+  on|off|low|medium|high|xhigh)
+    case "$1" in
+      on|off) ;;
+      *) case " $QWEN_EFFORTS " in
+           *" $1 "*) ;;
+           *) echo "qwen: $QWEN_NAME does not accept effort '$1' (use: $QWEN_EFFORTS)" >&2; exit 2 ;;
+         esac ;;
+    esac
     python3 - "$CFG" "$1" <<'PY'
 import json,sys
 cfg,mode=sys.argv[1],sys.argv[2]
@@ -41,5 +55,5 @@ print(f'  reasoning {"OFF" if mode=="off" else "ON (effort=%s)"%kw["reasoning_ef
 print("  restart Qwen Code to pick it up")
 PY
     ;;
-  *) echo "usage: qwen-think [on|off|low|medium|xhigh|status]" >&2; exit 2 ;;
+  *) echo "usage: qwen-think [on|off|low|medium|high|xhigh|status]" >&2; exit 2 ;;
 esac

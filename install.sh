@@ -3,9 +3,21 @@
 # Downloads no models; it tells you which to fetch and how.
 set -euo pipefail
 
-VENV="${QWEN_VENV:-$HOME/.venvs/mlx}"
-BIN="${QWEN_BIN_DIR:-$HOME/.local/bin}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/bin/qwen-env"
+VENV="$QWEN_VENV"
+BIN="${QWEN_BIN_DIR:-$HOME/.local/bin}"
+
+# One venv holds one runtime. Each generation gets the version it was set up
+# against; for 3.8 that is the version every published number was measured on.
+case "$QWEN_GEN" in
+  4)   MLX_VLM_VERSION=0.8.6
+       REPO_4=mlx-community/Qwen4-35B-A3B-4bit; REV_4=8f55c0174eea7d6ee46ccaefdc1b59b219800209; SIZE_4="32 GB"
+       REPO_8=mlx-community/Qwen4-35B-A3B-8bit; REV_8=b53e4e4ca4baad8b669c019e3d84f5235bbc3f91; SIZE_8="60 GB" ;;
+  3.8) MLX_VLM_VERSION=0.6.14
+       REPO_4=mlx-community/Qwen3.8-27B-4bit; REV_4=3e6447f082e89cc7f0bc6e5441afd38dfce760ff; SIZE_4="16 GB"
+       REPO_8=mlx-community/Qwen3.8-27B-8bit; REV_8=815b83c0df8ffd1d1b5244cf75fd6ef14fca9ef9; SIZE_8="28 GB" ;;
+esac
 
 say() { printf '\033[36m==>\033[0m %s\n' "$1"; }
 die() { printf '\033[31merror:\033[0m %s\n' "$1" >&2; exit 1; }
@@ -15,10 +27,10 @@ die() { printf '\033[31merror:\033[0m %s\n' "$1" >&2; exit 1; }
 
 RAM_GB=$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))
 say "Detected $(sysctl -n machdep.cpu.brand_string), ${RAM_GB} GB unified memory"
-if [ "$RAM_GB" -lt 32 ]; then
-  die "need at least 32 GB for the 4-bit model (you have ${RAM_GB} GB)"
-elif [ "$RAM_GB" -lt 64 ]; then
-  say "note: ${RAM_GB} GB fits the 4-bit model; the 8-bit needs 64 GB+"
+if [ "$RAM_GB" -lt "$QWEN_RAM_4" ]; then
+  die "$QWEN_NAME 4-bit needs ${QWEN_RAM_4} GB (you have ${RAM_GB} GB). QWEN_GEN=3.8 runs in 32 GB."
+elif [ "$RAM_GB" -lt "$QWEN_RAM_8" ]; then
+  say "note: ${RAM_GB} GB fits the 4-bit model; the 8-bit needs ${QWEN_RAM_8} GB+"
 fi
 
 command -v python3 >/dev/null || die "python3 not found"
@@ -26,8 +38,10 @@ command -v python3 >/dev/null || die "python3 not found"
 say "Creating venv at $VENV"
 python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q -U pip
-say "Installing mlx-vlm (this pulls mlx and mlx-lm)"
-"$VENV/bin/python" -m pip install -q -U mlx-vlm huggingface_hub
+say "Installing mlx-vlm $MLX_VLM_VERSION for $QWEN_NAME (this pulls mlx)"
+# jinja2 renders the chat template. mlx-vlm 0.6.14 does not declare it, and
+# without it every chat request is an HTTP 500.
+"$VENV/bin/python" -m pip install -q -U "mlx-vlm==$MLX_VLM_VERSION" huggingface_hub jinja2
 
 say "Linking commands into $BIN"
 mkdir -p "$BIN"
@@ -49,30 +63,36 @@ cat <<EOF
 
 $(printf '\033[32mInstalled.\033[0m') Now fetch the models you want:
 
-  # 4-bit, 16 GB, the everyday one
-  hf download mlx-community/Qwen3.8-27B-4bit \\
-    --revision 3e6447f082e89cc7f0bc6e5441afd38dfce760ff \\
-    --local-dir ~/models/Qwen3.8-27B-4bit
+  # 4-bit, $SIZE_4, the everyday one
+  hf download $REPO_4 \\
+    --revision $REV_4 \\
+    --local-dir ~/models/$QWEN_NAME-4bit
+EOF
+
+if [ "$QWEN_GEN" = 3.8 ]; then
+cat <<EOF
 
   # MTP drafter, 253 MB, doubles decode speed, works with BOTH quants
   hf download mlx-community/Qwen3.8-27B-MTP-4bit \\
     --revision b643c01b6d3b094e325edb6ebd832e16c486c575 \\
     --local-dir ~/models/Qwen3.8-27B-MTP-4bit
-
-  # --revision pins the exact weights these benchmarks used. mlx-community
-  # re-quantizes in place, so the repo id alone is not a version. See VERSIONS.md.
 EOF
+fi
 
-if [ "$RAM_GB" -ge 64 ]; then
+if [ "$RAM_GB" -ge "$QWEN_RAM_8" ]; then
 cat <<EOF
-  # 8-bit, 28 GB, optional
-  hf download mlx-community/Qwen3.8-27B-8bit \\
-    --revision 815b83c0df8ffd1d1b5244cf75fd6ef14fca9ef9 \\
-    --local-dir ~/models/Qwen3.8-27B-8bit
+
+  # 8-bit, $SIZE_8, optional
+  hf download $REPO_8 \\
+    --revision $REV_8 \\
+    --local-dir ~/models/$QWEN_NAME-8bit
 EOF
 fi
 
 cat <<EOF
+
+  # --revision pins exact weights. mlx-community re-quantizes in place, so the
+  # repo id alone is not a version. See VERSIONS.md.
 
 Then:
 

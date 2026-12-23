@@ -3,6 +3,11 @@
 Running a 27B model for hours is where the interesting failure modes live.
 This is what happened over four days of heavy use, and what to do about it.
 
+> **With Qwen4.** Everything from here to the last section was observed with
+> Qwen3.8 on a Mac. We have not run Qwen4 on a Mac, so we do not know how it
+> behaves there. Expect the same driver-level risk, with a larger model: the
+> 4-bit weights are 32 GB against 16 GB. The DGX Spark notes are at the end.
+
 ## GPU memory ratchets upward
 
 Apple Silicon has no discrete VRAM, so "GPU memory" is the GPU's slice of
@@ -98,3 +103,24 @@ cache stays bounded, but on this hardware llama.cpp measured half the speed
 port check alone will report "unloaded" with 28 GB still resident. `qwen-stop`
 waits for the **process** to exit, escalates to SIGKILL, and exits non-zero
 naming any survivor.
+
+## Qwen4 on the DGX Spark
+
+A different machine with a different way of failing.
+
+**Pin the KV cache.** GPU and CPU share one memory pool on GB10. With an earlier
+model, a cache sized only by `--gpu-memory-utilization 0.85` took the whole box
+down. The launcher pins it at 16 GiB with `--kv-cache-memory-bytes`.
+
+**Run `earlyoom`.** Running out of unified memory takes down the machine, not
+just the server.
+
+**Drop the page cache between stop and start** (vllm#57657). The commands are in
+[SPARK.md](SPARK.md#7-operate-it).
+
+**Watch `free -g`.** `nvidia-smi` does not report total memory on GB10. Ours had
+19 GiB of 121 available while serving, and over five days it drifted as low as
+16 GiB, cause not determined.
+
+**One large model at a time.** Keep the previous model as a stopped container,
+not a running one.
