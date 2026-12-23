@@ -9,6 +9,7 @@
 Starts qwen-serve automatically if the server isn't up.
 """
 import argparse
+import http.client
 import json
 import os
 import subprocess
@@ -48,10 +49,11 @@ def efforts_for(model: str):
     return ("low", "medium", "xhigh") if "Qwen3.8" in model else ("low", "high", "xhigh")
 
 
-def stream(model: str, messages, think: bool, max_tokens: int, effort: str = "low") -> str:
-    """POST a chat completion and stream deltas to stdout. Returns answer text.
+def stream(model: str, messages, think: bool, max_tokens: int, effort: str = "low"):
+    """POST a chat completion and stream deltas to stdout.
 
-    Reasoning tokens go to stderr so piping stdout stays clean.
+    Returns (answer, failure); failure is None only when a complete answer
+    arrived. Reasoning tokens go to stderr so piping stdout stays clean.
     """
     kwargs = {"enable_thinking": think}
     if think:
@@ -70,40 +72,67 @@ def stream(model: str, messages, think: bool, max_tokens: int, effort: str = "lo
     )
     out = []
     in_reasoning = False
-    with urllib.request.urlopen(req) as resp:
-        for raw in resp:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data:"):
-                continue
-            body = line[5:].strip()
-            if body == "[DONE]":
-                break
-            try:
-                event = json.loads(body)
-                # mlx_vlm reports a failed generation inside an HTTP 200 stream.
-                if event.get("error"):
-                    sys.exit(f"\nqwen: generation failed: {event['error']}")
-                delta = event["choices"][0]["delta"]
-            except (json.JSONDecodeError, KeyError, IndexError):
-                continue
-            if reasoning := (delta.get("reasoning") or ""):
-                if not in_reasoning:
-                    sys.stderr.write("\x1b[2m[thinking] ")
-                    in_reasoning = True
-                sys.stderr.write(reasoning)
-                sys.stderr.flush()
-            if content := (delta.get("content") or ""):
-                if in_reasoning:
-                    sys.stderr.write("\x1b[0m\n\n")
+    finish = failure = None
+    done = False
+    try:
+        with urllib.request.urlopen(req) as resp:
+            for raw in resp:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                body = line[5:].strip()
+                if body == "[DONE]":
+                    done = True
+                    break
+                try:
+                    event = json.loads(body)
+                    # mlx_vlm reports a failed generation inside an HTTP 200 stream.
+                    if event.get("error"):
+                        failure = f"generation failed: {event['error']}"
+                        break
+                    choice = event["choices"][0]
+                    finish = choice.get("finish_reason") or finish
+                    delta = choice["delta"]
+                except (json.JSONDecodeError, KeyError, IndexError):
+                    continue
+                if reasoning := (delta.get("reasoning") or ""):
+                    if not in_reasoning:
+                        sys.stderr.write("\x1b[2m[thinking] ")
+                        in_reasoning = True
+                    sys.stderr.write(reasoning)
                     sys.stderr.flush()
-                    in_reasoning = False
-                out.append(content)
-                sys.stdout.write(content)
-                sys.stdout.flush()
+                if content := (delta.get("content") or ""):
+                    if in_reasoning:
+                        sys.stderr.write("\x1b[0m\n\n")
+                        sys.stderr.flush()
+                        in_reasoning = False
+                    out.append(content)
+                    sys.stdout.write(content)
+                    sys.stdout.flush()
+    except urllib.error.HTTPError as e:
+        failure = (f"server refused the request (HTTP {e.code}): "
+                   f"{e.read().decode('utf-8', 'replace')[:300]}")
+    except urllib.error.URLError as e:
+        failure = f"cannot reach {BASE}: {e.reason}"
+    except (OSError, http.client.HTTPException) as e:
+        failure = f"the connection broke before the answer finished ({e!r})"
     if in_reasoning:
         sys.stderr.write("\x1b[0m\n")
-    sys.stdout.write("\n")
-    return "".join(out)
+    if out:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+
+    if failure is None:
+        if finish is None and not done:
+            failure = "the connection closed before the answer finished"
+        elif not out and finish == "length":
+            failure = (f"all {max_tokens} tokens were used before any answer. "
+                       "Raise -m, or lower --effort")
+        elif not out:
+            failure = "the model returned an empty answer"
+        elif finish == "length":
+            print(f"qwen: answer cut off at {max_tokens} tokens (raise -m)", file=sys.stderr)
+    return "".join(out), failure
 
 
 def main() -> None:
@@ -111,7 +140,7 @@ def main() -> None:
     p.add_argument("prompt", nargs="*", help="the prompt; omit to read stdin only")
     p.add_argument("-i", "--interactive", action="store_true", help="multi-turn chat")
     p.add_argument("--think", action="store_true", help="enable thinking mode")
-    p.add_argument("--effort", choices=("low", "medium", "high", "xhigh"), default="low",
+    p.add_argument("--effort", choices=("low", "medium", "high", "xhigh"), default=None,
                    help="reasoning effort with --think (default: low). Qwen4 takes "
                         "low/high/xhigh, Qwen3.8 takes low/medium/xhigh")
     p.add_argument("-m", "--max-tokens", type=int, default=None)
@@ -122,6 +151,10 @@ def main() -> None:
     # 3000 tokens without emitting any answer at all.
     if args.max_tokens is None:
         args.max_tokens = 32768 if args.think else 4096
+
+    if args.effort and not args.think:
+        print("qwen: --effort has no effect without --think", file=sys.stderr)
+    args.effort = args.effort or "low"
 
     # Bare `qq` on a terminal means "start a chat", not "show me an error".
     if not args.prompt and sys.stdin.isatty():
@@ -146,7 +179,11 @@ def main() -> None:
             if not user:
                 continue
             messages.append({"role": "user", "content": user})
-            answer = stream(model, messages, args.think, args.max_tokens, args.effort)
+            answer, failure = stream(model, messages, args.think, args.max_tokens, args.effort)
+            if failure:
+                print(f"qwen: {failure}", file=sys.stderr)
+                messages.pop()  # keep the history the model actually answered
+                continue
             messages.append({"role": "assistant", "content": answer})
         return
 
@@ -158,7 +195,9 @@ def main() -> None:
         p.error("no prompt given (pass text, pipe stdin, or use -i)")
 
     messages.append({"role": "user", "content": prompt})
-    stream(model, messages, args.think, args.max_tokens, args.effort)
+    _, failure = stream(model, messages, args.think, args.max_tokens, args.effort)
+    if failure:
+        sys.exit(f"qwen: {failure}")
 
 
 if __name__ == "__main__":
@@ -166,8 +205,3 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         sys.exit(130)
-    except urllib.error.HTTPError as e:
-        sys.exit(f"qwen: server refused the request (HTTP {e.code}): "
-                 f"{e.read().decode('utf-8', 'replace')[:300]}")
-    except urllib.error.URLError as e:
-        sys.exit(f"qwen: cannot reach {BASE}: {e.reason}")

@@ -34,6 +34,13 @@ elif [ "$RAM_GB" -lt "$QWEN_RAM_8" ]; then
 fi
 
 command -v python3 >/dev/null || die "python3 not found"
+# The python3 that ships with macOS is 3.9, and pip reports that only as
+# "No matching distribution found for mlx-vlm".
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
+  die "mlx-vlm needs Python 3.10 or newer, but $(command -v python3) is $(python3 -V 2>&1). Install one (python.org, or: brew install python) and re-run."
+if [ -x "$VENV/bin/python" ] && ! "$VENV/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+  die "the venv at $VENV was built with an older Python. Delete that folder and re-run."
+fi
 
 say "Creating venv at $VENV"
 python3 -m venv "$VENV"
@@ -45,13 +52,33 @@ say "Installing mlx-vlm $MLX_VLM_VERSION for $QWEN_NAME (this pulls mlx)"
 
 say "Linking commands into $BIN"
 mkdir -p "$BIN"
+
+# Put a command in $BIN without destroying anything this installer did not make:
+# only a missing name, a dangling link, or a link into one of our own folders
+# (this or an earlier clone or venv) is written.
+skipped=""
+link() {
+  local target=$1 dest="$BIN/$(basename "$1")" old
+  if [ -L "$dest" ] && [ -e "$dest" ]; then
+    old=$(dirname "$(readlink "$dest")")
+    [ -e "$old/qwen-env" ] || [ -e "$old/mlx_vlm.server" ] || { skipped="$skipped $dest"; return 0; }
+  elif [ -e "$dest" ]; then
+    skipped="$skipped $dest"; return 0
+  fi
+  ln -sfn "$target" "$dest"
+}
+
 for f in "$HERE"/bin/*; do
-  ln -sf "$f" "$BIN/$(basename "$f")"
+  link "$f"
 done
 # mlx_vlm.server and friends need to be reachable too
 for f in "$VENV"/bin/mlx_vlm* "$VENV"/bin/mlx_lm*; do
-  [ -e "$f" ] && ln -sf "$f" "$BIN/$(basename "$f")"
+  if [ -e "$f" ]; then link "$f"; fi
 done
+# The download commands below need `hf`. One you already have stays in charge.
+if ! command -v hf >/dev/null 2>&1 && [ -e "$VENV/bin/hf" ]; then
+  link "$VENV/bin/hf"
+fi
 
 case ":$PATH:" in
   *":$BIN:"*) ;;
@@ -106,3 +133,8 @@ Optional, for double-click launchers:
   cp "$HERE"/launchers/*.command ~/Applications/
 
 EOF
+
+if [ -n "$skipped" ]; then
+  say "WARNING: left alone, already there and not made by this installer:$skipped"
+  echo "    Those were NOT installed. Move the file, or set QWEN_BIN_DIR, then re-run."
+fi

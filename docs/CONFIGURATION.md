@@ -87,6 +87,12 @@ path** of the model directory. The server hot-swaps quants on request in about
 2 seconds, so selecting a different model in the client actually changes what
 is loaded.
 
+**Upgrading from 3.8?** The Qwen4 model directories are new ids, so add a
+provider for each. Qwen Code takes the address from these settings, not from the
+launcher. `qwen-local-4`, `qwen-local-8` and `qwen-spark` warn when no provider
+matches the model and address in their banner. They read only
+`~/.qwen/settings.json`, and a warning does not stop the launch.
+
 One thing to cap: Qwen Code reserves **64,000 tokens for generation** on every
 request, which the server budgets against `--max-kv-size`. Setting
 `"max_tokens": 16384` in the provider's `generationConfig` frees ~48k of that
