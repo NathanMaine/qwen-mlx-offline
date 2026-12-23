@@ -59,8 +59,8 @@ Every script reads environment variables, so nothing needs editing.
 
 Levels are `low`, `high`, `xhigh`, or thinking off. `medium` is rejected. The
 model's own default is `high`; `qq` defaults to thinking off. On short questions
-`low` and `xhigh` took about the same time on the Spark (1.2 s and 1.3 s), and
-thinking off sometimes got easy-looking questions wrong. See
+every level averaged under 2 s on the Spark, and thinking off sometimes got
+easy-looking questions wrong. See
 [QWEN4-BENCHMARKS.md](QWEN4-BENCHMARKS.md#5-reasoning).
 
 ## Reasoning effort on Qwen3.8: read this before turning it up

@@ -84,8 +84,9 @@ traffic:
 | 2nd token | 40.6% |
 | 3rd token | 9.8% |
 
-That is 2.32 tokens per verification step on average. The benchmark runs below
-accepted 45 to 47% of all drafted tokens.
+That is 2.32 tokens per verification step on average. The speed runs below
+accepted 45 to 47% of all drafted tokens. The counters are the server's
+`vllm:spec_decode_*` metrics (`curl -s http://SPARK_HOST:8000/metrics | grep spec_decode`).
 
 The third draft token is rarely accepted. Unsloth, measuring llama.cpp on a Mac,
 recommends 2 draft tokens over 3 (external,
@@ -114,6 +115,10 @@ cache cannot help, 3 clean runs per row, mean ± stdev.
 | 32,200 | **40.8 ± 0.9** | 7.5 s | 4307 ± 27 | 47% |
 | 128,641 | **39.8 ± 0.7** | 31.4 s | 4101 ± 15 | 45% |
 
+This table was collected just before the tool gained one more cleanliness check
+(nobody else running when a sample ends). Sections 4.2, 5.2 and 6 were measured
+after it.
+
 **Decode speed barely moves with context**: 41.4 at 2K, 39.8 at 128K, about 4%.
 On the Mac, 3.8 lost 20 to 26% by 8K. Different hardware and engine, so this is
 not proof that the model alone is responsible.
@@ -130,16 +135,17 @@ python3 scripts/spark_bench.py --base-url http://SPARK_HOST:8000 concurrency
 
 | In flight | Aggregate t/s | Per request t/s |
 |---|---|---|
-| 1 | 40.2 to 41.5 | 40.8 to 42.2 |
-| 4 | **91.6 to 94.8** | 24.3 to 24.9 |
+| 1 | 38.2 to 42.1 | 38.7 to 42.8 |
+| 4 | **95.7 to 96.8** | 25.1 to 25.4 |
 
-Four at once gives 2.3 times the total output, and each caller keeps about 60% of
-single-request speed. Four is the configured maximum.
+Three clean runs per row. Four at once gives about 2.4 times the total output,
+and each caller keeps about 60% of single-request speed. Four is the configured
+maximum.
 
 ### 4.3 Contended versus clean: much larger than on the Mac
 
 Another client was sending large prompts during part of the session. The same
-short request, minutes apart:
+short request, minutes apart (an ad hoc streaming probe, not in the repo):
 
 | Condition | Decode t/s | What the stream looked like |
 |---|---|---|
@@ -178,16 +184,19 @@ python3 scripts/spark_bench.py --base-url http://SPARK_HOST:8000 effort
 
 | Effort | Correct | Mean wall time | Mean output tokens |
 |---|---|---|---|
-| none | 3/6 | 0.2 s | 4 |
-| low | 6/6 | 1.2 s | 42 |
-| high | 6/6 | 1.4 s | 60 |
-| xhigh | 6/6 | 1.3 s | 54 |
+| none | 4/6 | 0.3 s | 11 |
+| low | 6/6 | 0.9 s | 36 |
+| high | 6/6 | 1.3 s | 54 |
+| xhigh | 6/6 | 1.9 s | 81 |
 
-On Qwen3.8 an `xhigh` answer to a short question took 62 s. Here the levels are
-close on easy questions, which matches the model card's claim of much shorter
-thinking. **That is not a promise for hard ones:** in an earlier single test, one
-hard maths prompt at `low` used a full 16,384-token budget over 413 s without
-finishing.
+One sample each is noisy: an earlier run of the same command scored 3/6 at
+`none`. Section 6 repeats each question.
+
+On Qwen3.8 an `xhigh` answer to a short question took 62 s. Here every level
+answered in under 2 s on average, which matches the model card's claim of much
+shorter thinking. **That is not a promise for hard ones:** in an earlier single
+test, one hard maths prompt at `low` used a full 16,384-token budget over 413 s
+without finishing.
 
 ---
 
@@ -199,22 +208,33 @@ enough to change how you should call the model.
 The same questions as the 3.8 record, each repeated 20 times, server default
 sampling:
 
+```bash
+python3 scripts/spark_bench.py --base-url http://SPARK_HOST:8000 \
+  effort --efforts none low --repeat 20
+```
+
 | Question | Expected | Reasoning off | Reasoning `low` |
 |---|---|---|---|
 | 17 × 23 | 391 | 20/20 | 20/20 |
 | Smallest taxicab number | 1729 | 20/20 | 20/20 |
 | Bat and ball | $0.05 | 20/20 | 20/20 |
-| Primes 1 to 30 | 10 | **10/20** | 20/20 |
-| listen / silent anagram | yes | **0/20** | 20/20 |
-| Monday + 45 days | Thursday | **1/20** | 20/20 |
+| Primes 1 to 30 | 10 | **12/20** | 20/20 |
+| listen / silent anagram | yes | **0/20** | 19/20 |
+| Monday + 45 days | Thursday | **0/20** | 20/20 |
+| **Total** | | **72/120** | **119/120** |
 
-With the card's no-thinking sampling instead: primes 13/20, anagram 0/20,
-weekday 0/20.
+The card's no-thinking sampling changed nothing: 72/120, the same count on every
+question.
 
-Each prompt asked for a one-word or number-only reply. Without that instruction
-the anagram answer was sometimes right and sometimes wrong (3 samples). A second
-pair, dusty / study, failed 10 of 10. `enable_thinking: false` behaved the same
-as `reasoning_effort: none`.
+```bash
+python3 scripts/spark_bench.py --base-url http://SPARK_HOST:8000 \
+  effort --efforts none --repeat 20 \
+  --extra '{"temperature":0.7,"top_p":0.8,"top_k":20,"presence_penalty":1.5}'
+```
+
+Each prompt asks for a one-word or number-only reply. In a few ad hoc tries
+without that instruction the anagram answer was sometimes right, so the failure
+belongs to terse answers with reasoning off.
 
 **Takeaway:** when a reasoning-off call demands an instant short answer, check
 it, or use `low` and pay about a second.
@@ -293,13 +313,13 @@ has been run here.
 
 ## 11. Summary
 
-1. **About 41 t/s for one request** on a DGX Spark, about 93 t/s across four.
+1. **About 41 t/s for one request** on a DGX Spark, about 96 t/s across four.
 2. **Context length barely affects decode speed** (4% from 2K to 128K); it costs
    time to first token instead (31 s at 128K).
 3. **Another caller's long prompt can cut your speed by three quarters.**
    Measure with contention detection or the average will mislead you.
-4. **Reasoning off can fail easy-looking questions.** `low` fixed every one we
-   saw, for about a second.
+4. **Reasoning off can fail easy-looking questions**: 72 of 120, against 119 of
+   120 at `low`, which costs about a second.
 5. **`medium` effort is gone**, and thinking is on by default.
 6. **The MTP drafter ships in the checkpoint**; its third draft token is accepted
    under 10% of the time.

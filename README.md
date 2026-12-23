@@ -82,7 +82,7 @@ Four requests at once give about 96 t/s in total.
 
 **Reasoning off can fail easy-looking questions.** Asked for a one-word answer,
 "is *listen* an anagram of *silent*?" was wrong 20 times out of 20 with
-reasoning off and right 20 out of 20 at `low`.
+reasoning off and right 19 out of 20 at `low`.
 
 **`medium` effort is gone.** `qq` and `qwen-think` tell you which levels work.
 

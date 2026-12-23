@@ -63,8 +63,8 @@ Line numbers refer to `main`. "Reproduced" means observed in a live run on 2026-
 
 **Open decisions (not changed):**
 
-1. `qq` keeps reasoning off by default. On the Qwen4 server, reasoning off answered 3 of 6 spot-check
-   questions unreliably while `low` answered all of them (see `docs/QWEN4-BENCHMARKS.md`). Switching
+1. `qq` keeps reasoning off by default. On the Qwen4 server, over six spot-check questions asked
+   20 times each, reasoning off scored 72 of 120 and `low` scored 119 (see `docs/QWEN4-BENCHMARKS.md`). Switching
    the default costs about one extra second per question.
 2. `qwen-cloud` still defaults to `qwen3.8-max`. The Qwen4 cloud model id was not verified against an
    account, and a wrong default breaks the command and affects quota.
