@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Qwen Code against the LOCAL 4-bit model. Nothing leaves this laptop.
+# Qwen Code against the LOCAL 4-bit model. Where prompts really go is set in
+# ~/.qwen/settings.json; this script only warns when that does not match.
 #   The smaller, faster build. Expect some quality loss on hard reasoning and
 #   long code versus 8-bit. Measured speeds: docs/BENCHMARKS.md (Qwen3.8).
 # Extra args pass through, e.g. qwen-local-4 -p "review this".

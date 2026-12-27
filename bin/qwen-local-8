@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Qwen Code against the LOCAL 8-bit model. Nothing leaves this laptop.
+# Qwen Code against the LOCAL 8-bit model. Where prompts really go is set in
+# ~/.qwen/settings.json; this script only warns when that does not match.
 #   The quality choice. Needs far more memory than 4-bit: docs/CONFIGURATION.md.
 # Extra args pass through, e.g. qwen-local-8 -p "review this".
 set -euo pipefail

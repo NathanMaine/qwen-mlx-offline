@@ -7,6 +7,12 @@
 > `start` waits for a load already in progress, and `start` and `stop` only
 > signal MLX servers, never another program on the port. The speeds,
 > sizes and timings below were measured with Qwen3.8.
+>
+> **Correction.** Not every command has a launcher. `launchers/` covers
+> `qwen-local-4`, `qwen-local-8`, `qwen-stop`, `qwen-think` on and off, `vram`,
+> `qwen-spark` and `qwen-cloud`. There is none for `qq`, `qwen-serve`,
+> `qwen-bench`, `qwen-preflight` or `qwen-offline-check`. `qwen-bench` is
+> **[PARTIAL]**: it counts stream chunks as tokens.
 
 Running a local model well is mostly a question of friction. A 27B model that
 takes three commands and a remembered flag to start is a model you stop
