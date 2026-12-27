@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Speed benchmark for the local Qwen MLX server.
 
-Measures what actually matters for interactive use: time-to-first-token,
-decode rate, and prefill rate, at short, medium and long prompts.
+Reports time-to-first-token and decode rate at short, medium and long prompts.
+The token count is the number of stream chunks, so the rate is approximate.
 
   qwen-bench            benchmark whatever quant is loaded
   qwen-bench --json     machine-readable
@@ -26,7 +26,7 @@ def loaded_model():
 
 
 def gpu_busy():
-    """Refuse to benchmark against a server someone else is using."""
+    """GPU utilisation, so main() can warn that someone else is using it."""
     import subprocess, re
     out = subprocess.run("ioreg -r -c IOAccelerator -d 1", shell=True,
                          capture_output=True, text=True, timeout=15).stdout

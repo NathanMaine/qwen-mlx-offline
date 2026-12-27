@@ -43,6 +43,21 @@ The full captured text is in [docs/demo/transcript.txt](docs/demo/transcript.txt
 The audit behind these changes, including what is still open, is in
 [docs/AUDIT.md](docs/AUDIT.md).
 
+## Status: what is partial
+
+Known gaps as of December 2026. The full open list is in
+[docs/AUDIT.md](docs/AUDIT.md).
+
+| Surface | State |
+|---|---|
+| Qwen4 on a Mac | **[PARTIAL]** Real Qwen4 weights have never been loaded on a Mac by us |
+| `qwen-local-4`, `qwen-local-8`, `qwen-spark` | **[PARTIAL]** The banner warning is tested with a fake `qwen`. None of the three has been run against a real Qwen Code since the Qwen4 change |
+| `qwen-cloud` | **[PARTIAL]** Still defaults to `qwen3.8-max`; the Qwen4 cloud model id is unverified |
+| `qwen-bench` | **[PARTIAL]** Counts stream chunks as tokens, so the decode rate can be wrong. Prints a traceback when no server is running |
+| `qwen-serve start N` | **[PARTIAL]** An argument other than `4` or `8` is ignored and the default quant loads |
+| `spark/run-qwen4-35b-a3b-fp8.sh` | **[PARTIAL]** The default unprivileged start is untested. It removes the old container before knowing the new one can start |
+| MTP drafter for Qwen4 on a Mac | **[PARTIAL]** Untested |
+
 ## How it works
 
 ```mermaid
@@ -166,7 +181,7 @@ git clone https://github.com/NathanMaine/qwen-mlx-offline.git
 cd qwen-mlx-offline
 ./install.sh
 
-# 4-bit, 32 GB
+# the 4-bit weights, a 32 GB download
 hf download mlx-community/Qwen4-35B-A3B-4bit \
   --revision 8f55c0174eea7d6ee46ccaefdc1b59b219800209 \
   --local-dir ~/models/Qwen4-35B-A3B-4bit
@@ -236,9 +251,24 @@ python3 scripts/demo/leak_scan.py README.md docs scripts tests --diff main
 
 The scan looks for this machine's user name, home path, host name and git
 identity, local folders, private network addresses, common key and token formats,
-and email addresses. It reads text, file names and file bytes, not the pixels
-inside pictures. Inside images and video it looks for fewer patterns than in
+and email addresses. The command above does not cover `bin/`, `spark/`,
+`launchers/` or the files in the repo root other than the README. The scan reads
+text, file names and file bytes, not the pixels inside pictures. Inside images and video it looks for fewer patterns than in
 text, and no pattern list catches every secret.
+
+## Repository layout
+
+```
+bin/          the commands; bin/qwen-env holds the shared settings
+launchers/    double-clickable .command files for macOS
+spark/        the vLLM launcher for the DGX Spark
+scripts/      spark_bench.py, and demo/ (recorder, replay page, leak scan)
+tests/        tests for the scripts, and a stub model server
+docs/         guides, benchmarks, the audit record, and demo/ media
+assets/       the README picture
+install.sh    venv and PATH setup
+VERSIONS.md   pinned model revisions and runtime versions
+```
 
 ## Update 2 (December 2026): Qwen4
 

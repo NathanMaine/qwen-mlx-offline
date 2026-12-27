@@ -53,7 +53,24 @@ Every script reads environment variables, so nothing needs editing.
 | `QWEN_SPARK_HOST` | `qwen-spark`, required, no default |
 | `QWEN_SPARK_PORT` | `qwen-spark`, default `8000` |
 | `QWEN_SPARK_MODEL` | `qwen-spark`, default `qwen4-35b-a3b-fp8` |
-| `QWEN_CLOUD_MODEL` | `qwen-cloud` |
+| `QWEN_CLOUD_MODEL` | `qwen-cloud`, default `qwen3.8-max` |
+| `QWEN_SPARK_URL` | `scripts/spark_bench.py`, default `http://127.0.0.1:8000` |
+
+`scripts/spark_bench.py` also reads `QWEN_SPARK_MODEL`. The variables of the
+Spark server launcher are in [SPARK.md](SPARK.md#2-start-the-server).
+
+## Install
+
+| Variable | Default | What it does |
+|---|---|---|
+| `QWEN_BIN_DIR` | `~/.local/bin` | Where `install.sh` links the commands. The `.command` launchers expect the default |
+
+## Known limits
+
+- **[PARTIAL]** `qwen-serve start` recognises `4` and `8`. Any other argument is
+  ignored and the default quant loads.
+- **[PARTIAL]** `qwen-bench` counts stream chunks as tokens, and prints a
+  traceback when no server is running.
 
 ## Reasoning effort on Qwen4
 

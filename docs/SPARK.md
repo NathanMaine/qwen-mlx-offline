@@ -8,14 +8,28 @@ with 256K context per request. Measurements are in
 Read from the running server on 2026-12-23. Addresses are placeholders:
 replace `SPARK_HOST` with your own machine.
 
+```mermaid
+flowchart LR
+    subgraph laptop["Laptop and apps"]
+        code["Qwen Code<br/>via qwen-spark"]
+        other["Any OpenAI client"]
+    end
+    subgraph spark["DGX Spark (GB10, 128 GB unified)"]
+        vllm["vllm serve<br/>in Docker"]
+        weights[("FP8 weights<br/>read-only mount")]
+        kv["KV cache<br/>pinned at 16 GiB"]
+        ngram["n-gram table<br/>in host RAM"]
+        mtp["MTP drafter<br/>3 tokens ahead"]
+    end
+    code -- "LAN, port 8000" --> vllm
+    other -- "LAN, port 8000" --> vllm
+    weights --> vllm
+    vllm --- kv
+    vllm --- ngram
+    vllm --- mtp
 ```
- laptop / apps                        DGX Spark (GB10, 128 GB unified)
- qq, Qwen Code,   --- LAN, :8000 --->  docker: vllm serve
- any OpenAI client                       |-- weights, FP8, read-only mount
-                                         |-- KV cache, pinned at 16 GiB
-                                         |-- n-gram table, host RAM
-                                         '-- MTP drafter, 3 tokens ahead
-```
+
+`qq` is not a client of this server: it only calls `127.0.0.1`.
 
 ## The stack
 
@@ -51,6 +65,20 @@ It binds `127.0.0.1` and runs unprivileged unless told otherwise. Our server was
 started with `BIND=0.0.0.0 PRIVILEGED=1`; the unprivileged start has not been
 tested. Allow about 4 minutes before `/v1/models` answers. Loading the weights
 took 79 s on the measured boot; the rest is engine warmup.
+
+The launcher reads these environment variables:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `BIND` | `127.0.0.1` | Host address the port is published on |
+| `PORT` | `8000` | Host port |
+| `PRIVILEGED` | `0` | `1` adds `--privileged` |
+| `MODEL_DIR` | `~/models/Qwen4-35B-A3B-FP8` | Weights, mounted read-only |
+| `CACHE_DIR` | `~/.cache/vllm-qwen4` | vLLM, Triton and FlashInfer caches |
+| `NAME` | `qwen4-35b-a3b` | Container name. A container with this name is removed first |
+| `RESTART_POLICY` | `unless-stopped` | Docker restart policy |
+| `IMAGE` | the measured digest | Container image |
+| `MODEL_ALIASES` | none | Extra names the server answers to |
 
 ## 3. Why the flags are what they are
 
